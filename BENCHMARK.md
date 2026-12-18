@@ -63,7 +63,7 @@ Model settings: `d_model` 128, `n_heads` 4, `n_layers` 4, `block_size` 256, `dro
 
 | Metric | Value |
 | --- | --- |
-| Wall time | 189.072 s (about 2:50) |
+| Wall time | 189.072 s (about 3:09) |
 | Training elapsed (`RunResult.elapsed`) | 170.265 s |
 | Steps | 100 of 100 |
 | Time per step (derived) | 1.70 s |
