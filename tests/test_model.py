@@ -1,0 +1,86 @@
+import pytest
+import torch
+
+from tritkit.config import ModelConfig
+from tritkit.model import GPT
+
+
+def tiny_cfg(**overrides) -> ModelConfig:
+    base = dict(
+        vocab_size=32, d_model=64, n_heads=4, n_layers=2,
+        block_size=16, dropout=0.0,
+    )
+    base.update(overrides)
+    return ModelConfig(**base)
+
+
+def expected_params(cfg: ModelConfig) -> int:
+    d = cfg.d_model
+    per_block = 12 * d * d + 9 * d  # qkv, proj, ffn, two layernorms
+    return cfg.vocab_size * d + cfg.n_layers * per_block + 2 * d
+
+
+def test_parameter_count_matches_paper_arithmetic():
+    cfg = tiny_cfg()
+    assert GPT(cfg).num_params() == expected_params(cfg)
+
+
+def test_forward_shapes_and_loss():
+    cfg = tiny_cfg()
+    model = GPT(cfg)
+    x = torch.randint(0, cfg.vocab_size, (2, cfg.block_size))
+    y = x.roll(-1, dims=1)
+
+    logits, loss = model(x, y)
+
+    assert logits.shape == (2, cfg.block_size, cfg.vocab_size)
+    assert loss is not None and loss.ndim == 0 and loss.item() > 0
+
+
+def test_no_targets_returns_no_loss():
+    cfg = tiny_cfg()
+    logits, loss = GPT(cfg)(torch.randint(0, cfg.vocab_size, (1, 8)))
+    assert logits.shape == (1, 8, cfg.vocab_size)
+    assert loss is None
+
+
+def test_attention_is_causal():
+    cfg = tiny_cfg()
+    model = GPT(cfg)
+    model.eval()
+    x = torch.randint(0, cfg.vocab_size, (1, cfg.block_size))
+    changed = x.clone()
+    changed[0, 5] = (changed[0, 5] + 3) % cfg.vocab_size
+
+    with torch.no_grad():
+        before, _ = model(x)
+        after, _ = model(changed)
+
+    assert torch.allclose(before[0, :5], after[0, :5], atol=1e-6)
+    assert not torch.allclose(before[0, 5:], after[0, 5:], atol=1e-6)
+
+
+def test_embedding_and_head_share_the_weight():
+    model = GPT(tiny_cfg())
+    assert model.lm_head.weight is model.wte.weight
+
+
+def test_hidden_returns_the_state_before_the_head():
+    cfg = tiny_cfg()
+    model = GPT(cfg)
+    x = torch.randint(0, cfg.vocab_size, (2, cfg.block_size))
+    hidden = model.hidden(x)
+    assert hidden.shape == (2, cfg.block_size, cfg.d_model)
+
+
+def test_sequence_longer_than_block_size_is_rejected():
+    cfg = tiny_cfg(block_size=8)
+    model = GPT(cfg)
+    with pytest.raises(ValueError):
+        model(torch.zeros((1, 9), dtype=torch.long))
+
+
+def test_ternary_group_reaches_every_quantised_layer():
+    model = GPT(tiny_cfg(), ternary_group=16)
+    assert model.blocks[0].attn.qkv.group == 16
+    assert model.blocks[0].ff.net[0].group == 16

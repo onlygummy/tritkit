@@ -1,0 +1,196 @@
+"""Continue a run where it stopped.
+
+A checkpoint is the artifact you ship: weights, config, tokenizer. What it
+deliberately does not carry is the state that only matters while the run is
+still going:
+
+* the optimizer moments, which are the same size as the weights again;
+* the step counter, so the learning-rate schedule resumes at the right place;
+* the random streams, so the data order and the dropout masks continue.
+
+Keeping them in a separate file leaves the checkpoint format and its size
+alone. A rerun with an equal configuration, corpus and fingerprint resumes
+automatically; a mismatch starts fresh instead of refusing the pair.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
+
+from . import metadata as schema
+
+# The AdamW state per parameter. `step` is the bias-correction counter.
+SLOTS = ("step", "exp_avg", "exp_avg_sq")
+# Only the moments are rounded to fp32 on the way out; the counter keeps its
+# own dtype so the optimizer recognises it.
+MOMENTS = ("exp_avg", "exp_avg_sq")
+
+
+@dataclass(frozen=True)
+class Info:
+    """Header facts read without loading any optimizer state."""
+
+    step: int
+    fingerprint: str
+
+
+class State:
+    """What a resumed run needs: where it was and what it had drawn."""
+
+    def __init__(self, step: int, train_rng: dict, eval_rng: dict) -> None:
+        self.step = step
+        self.train_rng = train_rng
+        self.eval_rng = eval_rng
+
+
+def save(
+    path: Path,
+    model,
+    optimizer,
+    *,
+    step: int,
+    train_rng: np.random.Generator,
+    eval_rng: np.random.Generator,
+    fingerprint: str,
+) -> None:
+    """Write the resumable state beside the checkpoint, atomically."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    tensors: dict[str, torch.Tensor] = {
+        schema.TORCH_RNG: torch.get_rng_state(),
+    }
+    scalars: dict[str, object] = {}
+    for name, parameter in model.named_parameters():
+        state = optimizer.state.get(parameter)
+        if not state:
+            continue
+        for slot in SLOTS:
+            value = state.get(slot)
+            if value is None:
+                continue
+            if isinstance(value, torch.Tensor):
+                tensor = value.detach().to("cpu")
+                if slot in MOMENTS:
+                    tensor = tensor.to(torch.float32)
+                tensors[f"{slot}.{name}"] = tensor.contiguous()
+            else:
+                scalars[f"{slot}.{name}"] = value
+
+    metadata = {
+        schema.FORMAT_VERSION: schema.CURRENT_FORMAT,
+        schema.STEP: str(step),
+        schema.RNG_TRAIN: json.dumps(train_rng.bit_generator.state),
+        schema.RNG_EVAL: json.dumps(eval_rng.bit_generator.state),
+        schema.FINGERPRINT: fingerprint,
+    }
+    if scalars:
+        metadata[schema.OPTIMIZER_SCALARS] = json.dumps(scalars)
+
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        save_file(tensors, str(tmp), metadata=metadata)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def info(path: Path) -> Info | None:
+    """Step and fingerprint from the header, or None when unreadable."""
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        with safe_open(str(path), framework="pt") as handle:
+            metadata = handle.metadata() or {}
+            schema.check_version(metadata)
+            if schema.STEP not in metadata:
+                return None
+            return Info(
+                step=int(metadata[schema.STEP]),
+                fingerprint=str(metadata.get(schema.FINGERPRINT, "")),
+            )
+    except Exception:
+        return None
+
+
+def load(
+    path: Path,
+    model,
+    optimizer,
+    *,
+    expect_step: int | None = None,
+    expect_fingerprint: str | None = None,
+) -> State | None:
+    """Restore optimizer moments and random streams. None when not usable.
+
+    Everything is parsed before anything is applied, so a file that opens and
+    then fails leaves the optimizer untouched and "start fresh" really is
+    fresh. A missing, corrupt or mismatched file is never an error: the run
+    starts from step 0 instead.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        with safe_open(str(path), framework="pt") as handle:
+            metadata = handle.metadata() or {}
+            schema.check_version(metadata)
+            if schema.STEP not in metadata:
+                return None
+            step = int(metadata[schema.STEP])
+            if expect_step is not None and step != expect_step:
+                return None
+            fingerprint = str(metadata.get(schema.FINGERPRINT, ""))
+            if expect_fingerprint is not None \
+                    and fingerprint != expect_fingerprint:
+                return None
+
+            train_rng = json.loads(metadata[schema.RNG_TRAIN])
+            eval_rng = json.loads(metadata[schema.RNG_EVAL])
+            scalars = json.loads(metadata.get(schema.OPTIMIZER_SCALARS, "{}"))
+            torch_state = handle.get_tensor(schema.TORCH_RNG)
+
+            keys = set(handle.keys())
+            saved = []
+            for name, parameter in model.named_parameters():
+                for slot in SLOTS:
+                    key = f"{slot}.{name}"
+                    if key in keys:
+                        saved.append((
+                            parameter, slot,
+                            handle.get_tensor(key).clone().to(parameter.device),
+                        ))
+
+            # Past this point nothing can fail quietly: every field parsed.
+            torch.set_rng_state(torch_state)
+            for parameter, slot, value in saved:
+                optimizer.state.setdefault(parameter, {})[slot] = value
+            by_name = dict(model.named_parameters())
+            for key, value in scalars.items():
+                slot, _, name = key.partition(".")
+                if name in by_name:
+                    optimizer.state.setdefault(by_name[name], {})[slot] = value
+
+            return State(step=step, train_rng=train_rng, eval_rng=eval_rng)
+    except Exception:
+        return None
+
+
+def restore_streams(state: State, train_rng: np.random.Generator,
+                    eval_rng: np.random.Generator) -> None:
+    """Put both generators back where the saved run left them."""
+    train_rng.bit_generator.state = state.train_rng
+    eval_rng.bit_generator.state = state.eval_rng
+
+
+def discard(path: Path) -> None:
+    """Delete the resume state. A finished run keeps nothing to resume."""
+    Path(path).unlink(missing_ok=True)
