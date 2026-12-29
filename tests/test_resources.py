@@ -114,3 +114,23 @@ def test_apply_env_sets_threads_and_wait_policy(monkeypatch):
     assert os.environ["OMP_NUM_THREADS"] == str(plan.threads)
     assert os.environ["OMP_WAIT_POLICY"] == "passive"
     assert os.environ["KMP_BLOCKTIME"] == "1"
+
+
+def test_bf16_probe_error_keeps_t4_on_cuda(monkeypatch):
+    import torch
+
+    def fail_probe(**kwargs):
+        raise TypeError("unexpected keyword argument 'including_emulation'")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda: (15_530_000_000, 15_640_000_000)
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index: "Tesla T4")
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", fail_probe)
+
+    with pytest.warns(RuntimeWarning, match="Using CUDA FP32"):
+        gpu = resources.probe_gpu()
+    plan = resources.plan_for(CPU, gpu)
+    assert gpu.free_gb == 15.53
+    assert (plan.device, plan.dtype) == ("cuda", "fp32")

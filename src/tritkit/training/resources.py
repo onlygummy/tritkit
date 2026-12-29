@@ -19,6 +19,7 @@ to be applied *before* torch is imported, while the GPU can only be probed
 from __future__ import annotations
 
 import os
+import warnings
 from dataclasses import dataclass, replace
 
 try:  # optional: fall back to conservative guesses without it
@@ -95,16 +96,30 @@ def probe_gpu() -> GpuProbe:
         if not torch.cuda.is_available():
             return GpuProbe(available=False)
         free, total = torch.cuda.mem_get_info()
-        return GpuProbe(
-            available=True,
-            name=torch.cuda.get_device_name(0),
-            bf16=torch.cuda.is_bf16_supported(including_emulation=False),
-            total_gb=total / 1e9,
-            free_gb=free / 1e9,
+        name = torch.cuda.get_device_name(0)
+    except Exception as error:
+        warnings.warn(
+            f"CUDA probe failed. Using CPU: {error}", RuntimeWarning, stacklevel=2
         )
-    except Exception:
-        # A GPU that errors on probing is worse than no GPU.
         return GpuProbe(available=False)
+
+    try:
+        bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    except Exception as error:
+        warnings.warn(
+            f"Could not check BF16 support on {name}. Using CUDA FP32: {error}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        bf16 = False
+
+    return GpuProbe(
+        available=True,
+        name=name,
+        bf16=bf16,
+        total_gb=total / 1e9,
+        free_gb=free / 1e9,
+    )
 
 
 # --- plan ------------------------------------------------------------------
