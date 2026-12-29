@@ -19,10 +19,6 @@ class DataError(TritkitError, ValueError):
     """Input files are missing, unreadable, or hold no usable records."""
 
 
-class DetectionError(DataError):
-    """The input matched no mode tritkit can train."""
-
-
 class CheckpointError(TritkitError, RuntimeError):
     """A checkpoint is missing, unreadable, or inconsistent."""
 

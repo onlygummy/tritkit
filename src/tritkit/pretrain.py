@@ -1,39 +1,67 @@
 """Token-budget pretraining without automatic mode selection."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copyfile
 
 from .config import Config, ModelConfig, TrainConfig
-from .data.corpus import DatasetConfig, digest, prepare
-from .data.streams import Prepared
+from .data.corpus import DatasetConfig, digest, prepare, shard_paths
 from .data.tokenizer import BPETokenizer
 from .errors import ConfigError, DataError
-from .run import RunResult, _fit, _paths
+from .presets import estimate
 from .training import resources
+from .training.identity import fingerprint
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """What one finished call to `pretrain()` produced."""
+
+    mode: str
+    output: Path
+    checkpoint: Path
+    exports: dict[str, Path]
+    step: int
+    val_loss: float
+    params: int
+    train_records: int
+    val_records: int
+    train_tokens: int
+    val_tokens: int
+    elapsed: float
+    test_loss: float
+    test_tokens: int = 0
+    cache_dir: Path | None = None
 
 
 def pretrain(
     dataset: str | Path | DatasetConfig,
     *,
     tokens: int = 100_000,
-    model: ModelConfig | None = None,
+    parameters: int | str | None = None,
+    model: str | ModelConfig | None = None,
     train: TrainConfig | None = None,
     output: str | Path = "runs",
     cache_dir: str | Path = ".cache/tritkit",
-    export: tuple[str, ...] = ("gguf",),
+    export: tuple[str, ...] = ("ternary",),
 ) -> RunResult:
     """Round the requested token budget up to a whole optimizer update."""
-    model = model or ModelConfig()
-    train = train or TrainConfig(seed=42)
-    if not isinstance(tokens, int) or tokens < 1:
+
+    model, train = training_plan(model, parameters, train)
+    if type(tokens) is not int or tokens < 1:
         raise ConfigError("tokens must be a positive integer")
     if not 259 <= model.vocab_size <= 65536:
         raise ConfigError("byte BPE requires vocab_size between 259 and 65536")
     update = train.effective_batch * model.block_size
     steps = (tokens + update - 1) // update
     train = replace(
-        train, max_steps=steps, warmup_steps=min(train.warmup_steps, steps // 50)
+        train,
+        max_steps=steps,
+        warmup_steps=min(train.warmup_steps, steps // 50),
+        eval_batches=min(
+            train.eval_batches,
+            max(1, steps * train.effective_batch // (10 * train.batch_size)),
+        ),
     )
     cfg = Config(model=model, train=train, output=Path(output), export=export)
     cpu = resources.probe_cpu()
@@ -58,24 +86,93 @@ def pretrain(
     except (OSError, ValueError) as exc:
         raise DataError(f"Cannot prepare {source.source}: {exc}") from exc
     cfg.output.mkdir(parents=True, exist_ok=True)
-    paths = replace(
-        _paths(cfg.output), train_bin=folder / "train.bin", val_bin=folder / "val.bin"
-    )
-    copyfile(folder / "tokenizer.json", paths.tokenizer)
+
     counts, records = info["tokens"], info["records"]
-    prepared = Prepared(
-        BPETokenizer.load(paths.tokenizer), counts["train"], counts["val"], None, None
-    )
+    checkpoint = cfg.output / "checkpoint.safetensors"
+    tokenizer_path = cfg.output / "tokenizer.json"
+    copyfile(folder / "tokenizer.json", tokenizer_path)
+    tokenizer = BPETokenizer.load(tokenizer_path)
     print(f"pretraining: {steps} updates × {update} tokens | corpus {counts}")
-    result = _fit(
-        cfg,
+    chosen = "pretraining"
+    corpus_sha = digest(folder / "manifest.json")
+    output_dir = cfg.output
+    fingerprint_value = fingerprint(chosen, cfg, corpus_sha, tokenizer)
+
+    # The GPU probe imports torch; it runs after apply_env above.
+    gpu = resources.probe_gpu()
+    plan = resources.plan_for(
         cpu,
-        paths,
-        prepared,
-        "pretraining",
-        digest(folder / "manifest.json"),
-        records["train"],
-        records["val"],
-        sharded=True,
+        gpu,
+        effective_batch=cfg.train.effective_batch,
+        batch_size=cfg.train.batch_size,
     )
-    return replace(result, test_tokens=counts["test"], cache_dir=folder)
+    resources.apply_torch(plan)
+
+    from .data import batching
+    from .training import loop
+
+    model_cfg = replace(cfg.model, vocab_size=tokenizer.vocab_size)
+
+    def stream(part):
+        return batching.TokenShards(shard_paths(folder, part, counts[part]))
+
+    outcome = loop.fit(
+        model_cfg=model_cfg,
+        cfg=cfg.train,
+        plan=plan,
+        tokenizer=tokenizer,
+        train_data=stream("train"),
+        val_data=stream("val"),
+        test_data=stream("test"),
+        checkpoint_path=checkpoint,
+        best_path=output_dir / "best.safetensors",
+        resume_path=output_dir / "resume.safetensors",
+        fingerprint=fingerprint_value,
+        device=plan.device,
+        mode=chosen,
+    )
+
+    exports: dict[str, Path] = {}
+    if cfg.export:
+        from . import export as export_mod
+
+        exports = export_mod.write_exports(
+            cfg.export,
+            checkpoint_path=checkpoint,
+            output_dir=output_dir,
+        )
+
+    return RunResult(
+        mode=chosen,
+        output=output_dir,
+        checkpoint=checkpoint,
+        exports=exports,
+        step=outcome.step,
+        val_loss=outcome.val_loss,
+        params=outcome.params,
+        train_records=records["train"],
+        val_records=records["val"],
+        train_tokens=counts["train"],
+        val_tokens=counts["val"],
+        test_tokens=counts["test"],
+        test_loss=outcome.test_loss,
+        cache_dir=folder,
+        elapsed=outcome.elapsed,
+    )
+
+
+def training_plan(model, parameters, train):
+    auto = train is None
+    train = train or TrainConfig(seed=42)
+    model = estimate(model, parameters=parameters, train=train).model
+    if auto:
+        # Keep a microbatch near nano's activation footprint.
+        micro = train.batch_size
+        while (
+            micro > 1
+            and micro * model.block_size * model.d_model * model.n_layers
+            > 32 * 256 * 128 * 4
+        ):
+            micro //= 2
+        train = replace(train, batch_size=micro)
+    return model, train

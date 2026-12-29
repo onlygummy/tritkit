@@ -12,7 +12,6 @@ from ..config import TrainConfig
 from ..data.batching import draw_starts, get_batch, windows
 from . import resources
 from .loss import loss_for
-from .optimize import autocast
 from .progress import Progress
 from .reporting import emit
 from .resources import Plan
@@ -41,9 +40,18 @@ def give_up_message(plan: Plan) -> str:
     )
 
 
-def train_step(model, optimizer, data, model_cfg, cfg: TrainConfig, plan,
-               device, rng, mask=None, *,
-               progress: Progress | None = None) -> tuple[float, Plan]:
+def train_step(
+    model,
+    optimizer,
+    data,
+    model_cfg,
+    cfg: TrainConfig,
+    plan,
+    device,
+    rng,
+    *,
+    progress: Progress | None = None,
+) -> tuple[float, Plan]:
     """One optimizer update, shrinking the micro batch if the machine refuses.
 
     The window starts are drawn once, before any split, and a retry re-cuts
@@ -58,8 +66,14 @@ def train_step(model, optimizer, data, model_cfg, cfg: TrainConfig, plan,
         try:
             return (
                 attempt(
-                    model, optimizer, data, model_cfg, cfg, plan, device,
-                    starts, mask,
+                    model,
+                    optimizer,
+                    data,
+                    model_cfg,
+                    cfg,
+                    plan,
+                    device,
+                    starts,
                 ),
                 plan,
             )
@@ -105,30 +119,18 @@ def train_step(model, optimizer, data, model_cfg, cfg: TrainConfig, plan,
             gc.collect()
 
 
-def attempt(model, optimizer, data, model_cfg, cfg: TrainConfig, plan,
-            device, starts, mask=None) -> float:
+def attempt(
+    model, optimizer, data, model_cfg, cfg: TrainConfig, plan, device, starts
+) -> float:
     """One pass over `starts`, cut into `grad_accum` micro-batches."""
     model.train()
     optimizer.zero_grad(set_to_none=True)
 
-    batches = [
-        windows(
-            data, model_cfg.block_size,
-            starts[i:i + plan.batch_size], device, mask,
-        )
-        for i in range(0, len(starts), plan.batch_size)
-    ]
-    total = None
-    if mask is not None:
-        total = sum(weights.reshape(-1).sum() for _, _, weights in batches)
-        total = total.clamp(min=1.0)
-
     seen = 0.0
-    for x, y, weights in batches:
-        with autocast(plan):
-            loss = loss_for(model, x, y, weights, cfg, plan, total)
-        if mask is None:
-            loss = loss / plan.grad_accum
+    for i in range(0, len(starts), plan.batch_size):
+        batch = starts[i : i + plan.batch_size]
+        x, y = windows(data, model_cfg.block_size, batch, device)
+        loss = loss_for(model, x, y, cfg, plan) * (len(batch) / len(starts))
         loss.backward()
         seen += loss.item()
 
@@ -137,26 +139,27 @@ def attempt(model, optimizer, data, model_cfg, cfg: TrainConfig, plan,
     return seen
 
 
-def evaluate(model, data, model_cfg, cfg: TrainConfig, plan, device, rng,
-             mask=None) -> float:
+def evaluate(model, data, model_cfg, cfg: TrainConfig, plan, device, rng) -> float:
     """Validation loss. Never touches the training RNG or the model state."""
     was_training = model.training
     model.eval()
     losses = []
     with torch.no_grad():
         for _ in range(cfg.eval_batches):
-            x, y, weights = get_batch(
-                data, model_cfg.block_size, plan.batch_size, device, rng, mask
-            )
-            loss = loss_for(model, x, y, weights, cfg, plan)
+            x, y = get_batch(data, model_cfg.block_size, plan.batch_size, device, rng)
+            loss = loss_for(model, x, y, cfg, plan)
             losses.append(loss.item())
     model.train(was_training)
     return float(sum(losses) / len(losses))
 
 
-def maybe_throttle(plan: Plan, step: int, peak_gb: float,
-                   cfg: TrainConfig,
-                   progress: Progress | None = None) -> tuple[Plan, float]:
+def maybe_throttle(
+    plan: Plan,
+    step: int,
+    peak_gb: float,
+    cfg: TrainConfig,
+    progress: Progress | None = None,
+) -> tuple[Plan, float]:
     """Look at memory at every eval boundary and shrink if it is tight."""
     if step % cfg.eval_interval:
         return plan, peak_gb

@@ -70,12 +70,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n-heads", type=int, default=4)
     parser.add_argument("--block-size", type=int, default=256)
     parser.add_argument("--vocab-size", type=int, default=4096)
-    parser.add_argument(
-        "--output", type=Path, default=Path("benchmarks/runs")
-    )
-    parser.add_argument(
-        "--results", type=Path, default=Path("benchmarks/results")
-    )
+    parser.add_argument("--output", type=Path, default=Path("benchmarks/runs"))
+    parser.add_argument("--results", type=Path, default=Path("benchmarks/results"))
     return parser.parse_args()
 
 
@@ -92,6 +88,7 @@ def build_config(args: argparse.Namespace, stamp: str) -> Config:
     # progress line behaves exactly as in a normal run on a TTY.
     train = TrainConfig(
         effective_batch=args.effective_batch,
+        batch_size=args.effective_batch,
         max_steps=args.max_steps,
         resume=False,
     )
@@ -124,18 +121,20 @@ def result_payload(
         "error": error,
     }
     if result is not None:
-        payload.update({
-            "elapsed_seconds": round(result.elapsed, 3),
-            "step": result.step,
-            "mode": result.mode,
-            "params": result.params,
-            "val_loss": result.val_loss,
-            "train_records": result.train_records,
-            "val_records": result.val_records,
-            "train_tokens": result.train_tokens,
-            "val_tokens": result.val_tokens,
-            "checkpoint": str(result.checkpoint),
-        })
+        payload.update(
+            {
+                "elapsed_seconds": round(result.elapsed, 3),
+                "step": result.step,
+                "mode": result.mode,
+                "params": result.params,
+                "val_loss": result.val_loss,
+                "train_records": result.train_records,
+                "val_records": result.val_records,
+                "train_tokens": result.train_tokens,
+                "val_tokens": result.val_tokens,
+                "checkpoint": str(result.checkpoint),
+            }
+        )
     return payload
 
 
@@ -152,19 +151,24 @@ def main() -> int:
     result = None
     error = None
     try:
-        result = tritkit.run(args.data, config=config)
+        result = tritkit.pretrain(
+            args.data,
+            model=config.model,
+            train=config.train,
+            output=config.output,
+            export=(),
+            tokens=args.max_steps
+            * config.train.effective_batch
+            * config.model.block_size,
+        )
     except BaseException as exc:
         error = f"{type(exc).__name__}: {exc}"
         raise
     finally:
         wall_seconds = time.perf_counter() - started
         sampler.stop()
-        payload = result_payload(
-            args, config, result, error, wall_seconds, sampler
-        )
-        result_path.write_text(
-            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-        )
+        payload = result_payload(args, config, result, error, wall_seconds, sampler)
+        result_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         print(f"results: {result_path}")
         print(
             f"time: {wall_seconds:.1f}s | rss min {sampler.min_mb:.1f} MB"

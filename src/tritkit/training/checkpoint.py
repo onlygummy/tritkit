@@ -23,7 +23,7 @@ from safetensors.torch import save_file
 from safetensors.torch import save_model as _save_weights
 
 from ..config import ModelConfig
-from ..data.tokenizer import Tokenizer, from_dict_any
+from ..data.tokenizer import BPETokenizer, Tokenizer
 from ..errors import CheckpointError
 from ..model import GPT, quantize
 from ..model.quantize import DEFAULT_TERNARY_GROUP
@@ -78,8 +78,9 @@ def save(
     }
     if fingerprint:
         metadata[schema.FINGERPRINT] = fingerprint
-    if mode:
-        metadata[schema.MODE] = mode
+    if mode not in (None, "pretraining"):
+        raise CheckpointError("Only pretraining checkpoints are supported")
+    metadata[schema.MODE] = "pretraining"
     if quantized:
         metadata[schema.QUANTIZED] = f"ternary-g{ternary_group}"
 
@@ -96,8 +97,7 @@ def save(
         tmp.unlink(missing_ok=True)
 
 
-def _save_ternary(model: GPT, path: Path, metadata: dict,
-                  group: int) -> None:
+def _save_ternary(model: GPT, path: Path, metadata: dict, group: int) -> None:
     """Pack every quantised layer; keep the rest as fp16."""
     packed = quantize.quantize_model(model, group)
     tensors: dict[str, torch.Tensor] = {}
@@ -117,7 +117,7 @@ def metadata(path: Path) -> dict[str, str]:
     path = Path(path)
     if not path.exists():
         raise CheckpointError(
-            f"no checkpoint at {path}; run tritkit.run() to create one"
+            f"no checkpoint at {path}; run tritkit.pretrain() to create one"
         )
     try:
         with safe_open(str(path), framework="pt") as handle:
@@ -126,18 +126,30 @@ def metadata(path: Path) -> dict[str, str]:
         raise CheckpointError(f"{path} is not readable as safetensors ({exc})") from exc
 
 
-def load(path: Path, device: str = "cpu",
-         ternary_group: int | None = None) -> Checkpoint:
+def load(
+    path: Path, device: str = "cpu", ternary_group: int | None = None
+) -> Checkpoint:
     """Rebuild the model from the header, then load the tensors into it."""
     path = Path(path)
-    meta = metadata(path)
+    reader = None
+    if path.suffix == ".gguf":
+        from ..native import open_ternary, restore
+
+        reader, meta = open_ternary(path)
+    else:
+        meta = metadata(path)
     try:
         schema.check_version(meta)
+        if meta.get(schema.MODE) != "pretraining":
+            raise ValueError("Expected a pretraining checkpoint")
     except ValueError as exc:
         raise CheckpointError(f"checkpoint at {path}: {exc}") from exc
 
     model_config = ModelConfig(**_decoded(meta, schema.MODEL_CONFIG))
-    tokenizer = from_dict_any(_decoded(meta, schema.TOKENIZER))
+    payload = _decoded(meta, schema.TOKENIZER)
+    if payload.get("kind") != "bpe":
+        raise CheckpointError("Expected a byte-level BPE tokenizer")
+    tokenizer = BPETokenizer.from_dict(payload)
 
     quantize.set_qat(False)
     if schema.QUANTIZED in meta:
@@ -145,16 +157,17 @@ def load(path: Path, device: str = "cpu",
         try:
             stored_group = int(marker.rsplit("g", 1)[1])
         except (IndexError, ValueError) as exc:
-            raise CheckpointError(
-                f"unreadable quantization marker {marker!r}"
-            ) from exc
+            raise CheckpointError(f"unreadable quantization marker {marker!r}") from exc
         if ternary_group is not None and ternary_group != stored_group:
             raise CheckpointError(
                 f"checkpoint was saved with ternary group {stored_group}, "
                 f"not {ternary_group}"
             )
         model = GPT(model_config, ternary_group=stored_group)
-        _load_ternary(model, path, stored_group)
+        if reader is None:
+            _load_ternary(model, path, stored_group)
+        else:
+            restore(model, reader, stored_group)
     else:
         group = ternary_group or DEFAULT_TERNARY_GROUP
         model = GPT(model_config, ternary_group=group)
@@ -199,9 +212,7 @@ def _load_ternary(model: GPT, path: Path, group: int) -> None:
                 elif name in keys:
                     param.copy_(handle.get_tensor(name))
                 else:
-                    raise CheckpointError(
-                        f"checkpoint is missing weights for {name!r}"
-                    )
+                    raise CheckpointError(f"checkpoint is missing weights for {name!r}")
 
 
 def _decoded(meta: dict[str, str], key: str) -> dict:
@@ -213,6 +224,4 @@ def _decoded(meta: dict[str, str], key: str) -> dict:
     try:
         return json.loads(meta[key])
     except json.JSONDecodeError as exc:
-        raise CheckpointError(
-            f"corrupt {key!r} in checkpoint header ({exc})"
-        ) from exc
+        raise CheckpointError(f"corrupt {key!r} in checkpoint header ({exc})") from exc

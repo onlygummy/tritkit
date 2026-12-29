@@ -1,7 +1,7 @@
 """Configuration objects for tritkit.
 
 Settings live in code as frozen dataclasses. There are no module-level
-singletons: a caller builds what it needs and passes it to `tritkit.run()`.
+singletons: a caller builds what it needs and passes it to `tritkit.pretrain()`.
 Every default is the recommended starting point, and every field can be
 overridden in the caller's own code.
 """
@@ -11,10 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .data.fields import FieldMapping
 from .errors import ConfigError
 
-SUPPORTED_EXPORTS = ("gguf", "onnx")
+SUPPORTED_EXPORTS = ("gguf", "onnx", "ternary")
 DEFAULT_TERNARY_GROUP = 128
 
 
@@ -61,16 +60,12 @@ class ModelConfig:
         if self.n_layers < 1:
             raise ConfigError(f"n_layers must be positive, got {self.n_layers}")
         if self.block_size < 2:
-            raise ConfigError(
-                f"block_size must be at least 2, got {self.block_size}"
-            )
+            raise ConfigError(f"block_size must be at least 2, got {self.block_size}")
         if not 0.0 <= self.dropout < 1.0:
-            raise ConfigError(
-                f"dropout must be in [0, 1), got {self.dropout}"
-            )
+            raise ConfigError(f"dropout must be in [0, 1), got {self.dropout}")
         if self.vocab_size < 4:
             raise ConfigError(
-                f"vocab_size must be at least 4 (three chat markers plus "
+                f"vocab_size must be at least 4 (three control markers plus "
                 f"one token), got {self.vocab_size}"
             )
 
@@ -99,13 +94,11 @@ class TrainConfig:
     # Tokens scored per cross-entropy slice. Zero scores a whole batch at
     # once; the slice keeps the logit matrix out of the step's peak memory.
     ce_chunk: int = 2048
-    # A finished or interrupted run leaves a resume state; an equal rerun
+    # An interrupted run leaves a resume state; an equal rerun
     # continues it without asking. Set false to always start from step 0.
     resume: bool = True
     # Draw an animated progress line on stderr when it is a terminal.
     progress: bool = True
-    # Train with ternary fake quantization in the loop and store trits.
-    quantize: bool = True
     # Values sharing one ternary scale. Must divide the quantised columns and
     # be a power of two for the Walsh-Hadamard rotation.
     ternary_group: int = DEFAULT_TERNARY_GROUP
@@ -130,17 +123,13 @@ class TrainConfig:
                 f"warmup_steps cannot be negative, got {self.warmup_steps}"
             )
         if self.max_steps < 1:
-            raise ConfigError(
-                f"max_steps must be at least 1, got {self.max_steps}"
-            )
+            raise ConfigError(f"max_steps must be at least 1, got {self.max_steps}")
         if self.weight_decay < 0:
             raise ConfigError(
                 f"weight_decay cannot be negative, got {self.weight_decay}"
             )
         if self.grad_clip <= 0:
-            raise ConfigError(
-                f"grad_clip must be positive, got {self.grad_clip}"
-            )
+            raise ConfigError(f"grad_clip must be positive, got {self.grad_clip}")
         if self.eval_interval < 1 or self.eval_batches < 1:
             raise ConfigError("eval_interval and eval_batches must be positive")
         if self.checkpoint_interval < 1:
@@ -156,26 +145,18 @@ class TrainConfig:
 
 @dataclass(frozen=True)
 class Config:
-    """The complete settings for one `tritkit.run()` call.
+    """The complete settings for one `tritkit.pretrain()` call.
 
     `output` is the directory holding the checkpoint, exports and the
     intermediate token files. `export` lists formats written after training
-    and defaults to GGUF; ONNX is available with the optional export extra.
-    `fields` renames non-standard input columns to the canonical record
-    fields; the default leaves every record shape unchanged.
+    and defaults to TritKit ternary GGUF; ONNX is available with the optional export extra.
     """
 
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     output: Path = field(default_factory=lambda: Path("runs"))
-    export: tuple[str, ...] = ("gguf",)
-    fields: FieldMapping = field(default_factory=FieldMapping)
+    export: tuple[str, ...] = ("ternary",)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output", Path(self.output))
         object.__setattr__(self, "export", normalise_exports(self.export))
-        if not isinstance(self.fields, FieldMapping):
-            raise ConfigError(
-                f"fields must be a FieldMapping, got "
-                f"{type(self.fields).__name__}"
-            )

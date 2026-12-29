@@ -6,7 +6,7 @@ import torch
 
 import tritkit.export as export_mod
 from tritkit.config import ModelConfig
-from tritkit.data.tokenizer import END, USER, BPETokenizer, CharTokenizer
+from tritkit.data.tokenizer import BOS, END, BPETokenizer
 from tritkit.errors import ConfigError, ExportError
 from tritkit.model import GPT
 from tritkit.model.gpt import Rotary
@@ -21,7 +21,7 @@ TEXT = (
 
 @pytest.fixture(scope="module")
 def bpe_tokenizer():
-    return BPETokenizer.train(TEXT, vocab_size=200)
+    return BPETokenizer.train(TEXT, vocab_size=320)
 
 
 def write_checkpoint(
@@ -55,7 +55,7 @@ def write_checkpoint(
         val_loss=1.0,
         quantized=quantized,
         ternary_group=group,
-        mode="instruction",
+        mode="pretraining",
     )
     return cfg
 
@@ -94,9 +94,7 @@ def test_gguf_export_writes_gptneox_tensors_metadata_and_tokenizer(
 ):
     gguf = pytest.importorskip("gguf")
     path = tmp_path / "ckpt.safetensors"
-    cfg = write_checkpoint(
-        path, bpe_tokenizer, quantized=True, group=16
-    )
+    cfg = write_checkpoint(path, bpe_tokenizer, quantized=True, group=16)
     loaded = checkpoint.load(path)
 
     written = export_mod.write_exports(
@@ -135,27 +133,21 @@ def test_gguf_export_writes_gptneox_tensors_metadata_and_tokenizer(
 
     d_model = cfg.d_model
     assert field(reader, "general.architecture") == "gptneox"
-    assert field(reader, "general.file_type") == int(
-        gguf.LlamaFileType.ALL_F32
-    )
+    assert field(reader, "general.file_type") == int(gguf.LlamaFileType.ALL_F32)
     assert field(reader, "gptneox.context_length") == cfg.block_size
     assert field(reader, "gptneox.embedding_length") == d_model
     assert field(reader, "gptneox.block_count") == cfg.n_layers
     assert field(reader, "gptneox.feed_forward_length") == 4 * d_model
     assert field(reader, "gptneox.attention.head_count") == cfg.n_heads
     assert field(reader, "gptneox.attention.head_count_kv") == cfg.n_heads
-    assert field(reader, "gptneox.attention.layer_norm_epsilon") == \
-        pytest.approx(1e-5)
-    assert field(reader, "gptneox.rope.dimension_count") == \
-        d_model // cfg.n_heads
+    assert field(reader, "gptneox.attention.layer_norm_epsilon") == pytest.approx(1e-5)
+    assert field(reader, "gptneox.rope.dimension_count") == d_model // cfg.n_heads
     assert field(reader, "gptneox.rope.freq_base") == pytest.approx(10000.0)
     assert field(reader, "gptneox.use_parallel_residual") is False
     assert field(reader, "tokenizer.ggml.model") == "gpt2"
     assert field(reader, "tokenizer.ggml.pre") == "gpt-2"
-    assert field(reader, "tokenizer.ggml.bos_token_id") == \
-        bpe_tokenizer.special(USER)
-    assert field(reader, "tokenizer.ggml.eos_token_id") == \
-        bpe_tokenizer.special(END)
+    assert field(reader, "tokenizer.ggml.bos_token_id") == bpe_tokenizer.special(BOS)
+    assert field(reader, "tokenizer.ggml.eos_token_id") == bpe_tokenizer.special(END)
     assert field(reader, "tokenizer.ggml.add_bos_token") is False
     assert field(reader, "tokenizer.ggml.add_eos_token") is False
 
@@ -172,30 +164,19 @@ def test_gguf_export_writes_gptneox_tensors_metadata_and_tokenizer(
     assert field(reader, "tokenizer.ggml.merges") == expected_merges
     token_types = field(reader, "tokenizer.ggml.token_type")
     assert len(token_types) == len(expected_tokens)
-    for marker in (USER, "\x02", END):
-        assert token_types[bpe_tokenizer.special(marker)] == int(
-            gguf.TokenType.CONTROL
-        )
+    for marker in (BOS, "\x02", END):
+        assert token_types[bpe_tokenizer.special(marker)] == int(gguf.TokenType.CONTROL)
 
     assert all(
-        tensor.tensor_type == gguf.GGMLQuantizationType.F32
-        for tensor in reader.tensors
+        tensor.tensor_type == gguf.GGMLQuantizationType.F32 for tensor in reader.tensors
     )
     # GGUF stores dimensions innermost-first (ggml ne order), the reverse of
     # the numpy row-major shape. llama.cpp expects these ne shapes.
-    assert tensors["token_embd.weight"].shape.tolist() == [
-        d_model, cfg.vocab_size
-    ]
+    assert tensors["token_embd.weight"].shape.tolist() == [d_model, cfg.vocab_size]
     assert tensors["output.weight"].shape.tolist() == [d_model, cfg.vocab_size]
-    assert tensors["blk.0.attn_qkv.weight"].shape.tolist() == [
-        d_model, 3 * d_model
-    ]
-    assert tensors["blk.0.ffn_up.weight"].shape.tolist() == [
-        d_model, 4 * d_model
-    ]
-    assert tensors["blk.0.ffn_down.weight"].shape.tolist() == [
-        4 * d_model, d_model
-    ]
+    assert tensors["blk.0.attn_qkv.weight"].shape.tolist() == [d_model, 3 * d_model]
+    assert tensors["blk.0.ffn_up.weight"].shape.tolist() == [d_model, 4 * d_model]
+    assert tensors["blk.0.ffn_down.weight"].shape.tolist() == [4 * d_model, d_model]
 
     model = loaded.model
     np.testing.assert_allclose(
@@ -215,19 +196,20 @@ def test_gguf_export_writes_gptneox_tensors_metadata_and_tokenizer(
 
     def permute(block: np.ndarray) -> np.ndarray:
         heads = block.reshape(cfg.n_heads, head_dim, d_model)
-        return np.concatenate(
-            (heads[:, 0::2, :], heads[:, 1::2, :]), axis=1
-        ).reshape(d_model, d_model)
+        return np.concatenate((heads[:, 0::2, :], heads[:, 1::2, :]), axis=1).reshape(
+            d_model, d_model
+        )
 
     src = model.blocks[0].attn.qkv.weight.detach().cpu().float().numpy()
     expected_qkv = np.concatenate(
-        (permute(src[:d_model]), permute(src[d_model:2 * d_model]),
-         src[2 * d_model:]),
+        (
+            permute(src[:d_model]),
+            permute(src[d_model : 2 * d_model]),
+            src[2 * d_model :],
+        ),
         axis=0,
     )
-    np.testing.assert_allclose(
-        tensors["blk.0.attn_qkv.weight"].data, expected_qkv
-    )
+    np.testing.assert_allclose(tensors["blk.0.attn_qkv.weight"].data, expected_qkv)
     np.testing.assert_allclose(
         tensors["blk.0.attn_qkv.bias"].data,
         np.zeros(3 * d_model, dtype=np.float32),
@@ -255,9 +237,7 @@ def test_gguf_export_quantizes_weights_to_q8_0_when_width_allows(
 ):
     gguf = pytest.importorskip("gguf")
     path = tmp_path / "ckpt.safetensors"
-    cfg = write_checkpoint(
-        path, bpe_tokenizer, d_model=32, n_heads=2, group=32
-    )
+    cfg = write_checkpoint(path, bpe_tokenizer, d_model=32, n_heads=2, group=32)
     loaded = checkpoint.load(path)
 
     export_mod.write_exports(
@@ -266,11 +246,8 @@ def test_gguf_export_quantizes_weights_to_q8_0_when_width_allows(
 
     reader = gguf.GGUFReader(str(tmp_path / "out" / "ckpt.gguf"))
     tensors = tensor_by_name(reader)
-    assert field(reader, "general.file_type") == int(
-        gguf.LlamaFileType.MOSTLY_Q8_0
-    )
-    assert field(reader, "general.quantization_version") == \
-        gguf.GGML_QUANT_VERSION
+    assert field(reader, "general.file_type") == int(gguf.LlamaFileType.MOSTLY_Q8_0)
+    assert field(reader, "general.quantization_version") == gguf.GGML_QUANT_VERSION
     for name in (
         "token_embd.weight",
         "output.weight",
@@ -315,33 +292,15 @@ def test_neox_row_permutation_matches_split_half_rope():
             (first * cos - second * sin, first * sin + second * cos), dim=-1
         )
 
-    torch.testing.assert_close(
-        neox_rotate(permute(q)), permute(adjacent)
-    )
+    torch.testing.assert_close(neox_rotate(permute(q)), permute(adjacent))
 
 
-def test_gguf_export_rejects_character_tokenizer(tmp_path):
-    tokenizer = CharTokenizer.train("abcdefghijklmnopqrstuvwxyz \n")
-    path = tmp_path / "ckpt.safetensors"
-    write_checkpoint(path, tokenizer)
-
-    with pytest.raises(ExportError, match="BPE"):
-        export_mod.write_exports(
-            ["gguf"], checkpoint_path=path, output_dir=tmp_path / "out"
-        )
-    assert not (tmp_path / "out" / "ckpt.gguf").exists()
-
-
-def test_onnx_export_is_logits_only_with_dynamic_axes(
-    tmp_path, bpe_tokenizer
-):
+def test_onnx_export_is_logits_only_with_dynamic_axes(tmp_path, bpe_tokenizer):
     onnx = pytest.importorskip("onnx")
     from onnx.reference import ReferenceEvaluator
 
     path = tmp_path / "ckpt.safetensors"
-    cfg = write_checkpoint(
-        path, bpe_tokenizer, quantized=True, group=16
-    )
+    cfg = write_checkpoint(path, bpe_tokenizer, quantized=True, group=16)
     loaded = checkpoint.load(path)
 
     written = export_mod.write_exports(
@@ -372,9 +331,7 @@ def test_onnx_export_is_logits_only_with_dynamic_axes(
         np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.parametrize(
-    "fmt", ["gguf", "onnx"]
-)
+@pytest.mark.parametrize("fmt", ["gguf", "onnx"])
 def test_missing_export_dependency_raises_export_error(
     tmp_path, monkeypatch, bpe_tokenizer, fmt
 ):
@@ -410,9 +367,7 @@ def test_failed_export_keeps_existing_target_and_removes_temp(
 
     monkeypatch.setattr(export_mod.os, "replace", fail_replace)
     with pytest.raises(ExportError, match="disk full"):
-        export_mod.write_exports(
-            ["gguf"], checkpoint_path=path, output_dir=out
-        )
+        export_mod.write_exports(["gguf"], checkpoint_path=path, output_dir=out)
 
     assert target.read_bytes() == b"previous"
     assert not (out / "ckpt.tmp.gguf").exists()

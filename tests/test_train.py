@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from tritkit.config import ModelConfig, TrainConfig
-from tritkit.data.tokenizer import CharTokenizer
+from tritkit.data.tokenizer import BPETokenizer
 from tritkit.errors import OutOfMemoryError
 from tritkit.model import GPT, quantize
 from tritkit.training import engine, loop, loss, resources, resume
@@ -13,16 +13,28 @@ from tritkit.training.checkpoint import metadata as checkpoint_metadata
 from tritkit.training.optimize import make_optimizer
 
 MODEL_CFG = ModelConfig(
-    vocab_size=16, d_model=16, n_heads=2, n_layers=1, block_size=8,
+    vocab_size=259,
+    d_model=16,
+    n_heads=2,
+    n_layers=1,
+    block_size=8,
     dropout=0.0,
 )
 
 
 def train_cfg(**overrides):
     base = dict(
-        effective_batch=2, batch_size=2, lr=1e-2, warmup_steps=0,
-        max_steps=2, eval_interval=5, eval_batches=1, checkpoint_interval=5,
-        seed=0, ce_chunk=8, quantize=True, ternary_group=16,
+        effective_batch=2,
+        batch_size=2,
+        lr=1e-2,
+        warmup_steps=0,
+        max_steps=2,
+        eval_interval=5,
+        eval_batches=1,
+        checkpoint_interval=5,
+        seed=0,
+        ce_chunk=8,
+        ternary_group=16,
     )
     base.update(overrides)
     return TrainConfig(**base)
@@ -30,8 +42,10 @@ def train_cfg(**overrides):
 
 def plan_for(cfg):
     return resources.plan_for(
-        resources.CpuProbe(1, 1, 4.0, 2.0), None,
-        effective_batch=cfg.effective_batch, batch_size=cfg.batch_size,
+        resources.CpuProbe(1, 1, 4.0, 2.0),
+        None,
+        effective_batch=cfg.effective_batch,
+        batch_size=cfg.batch_size,
     )
 
 
@@ -46,11 +60,9 @@ def fit_args(tmp_path, cfg):
         model_cfg=MODEL_CFG,
         cfg=cfg,
         plan=plan_for(cfg),
-        tokenizer=CharTokenizer([chr(65 + i) for i in range(16)]),
+        tokenizer=BPETokenizer.train("text", 259),
         train_data=data,
         val_data=token_data(1),
-        train_mask=np.ones(160, dtype=np.uint8),
-        val_mask=np.ones(160, dtype=np.uint8),
         checkpoint_path=tmp_path / "checkpoint.safetensors",
         best_path=tmp_path / "best.safetensors",
         resume_path=tmp_path / "resume.safetensors",
@@ -108,8 +120,9 @@ def test_interrupted_run_resumes_automatically(tmp_path, monkeypatch, capsys):
     assert not args["resume_path"].exists()
 
 
-def test_changed_settings_are_named_before_starting_fresh(tmp_path, monkeypatch,
-                                                          capsys):
+def test_changed_settings_are_named_before_starting_fresh(
+    tmp_path, monkeypatch, capsys
+):
     cfg = train_cfg(max_steps=2, eval_interval=1, checkpoint_interval=1)
     args = fit_args(tmp_path, cfg)
     original = engine.train_step
@@ -143,10 +156,9 @@ def test_changed_settings_are_named_before_starting_fresh(tmp_path, monkeypatch,
 def test_memory_stop_saves_state_and_raises_out_of_memory(tmp_path, monkeypatch):
     args = fit_args(tmp_path, train_cfg(max_steps=2))
     monkeypatch.setattr(
-        engine, "attempt",
-        lambda *a, **k: (_ for _ in ()).throw(
-            RuntimeError("not enough memory")
-        ),
+        engine,
+        "attempt",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("not enough memory")),
     )
     monkeypatch.setattr(resources, "machine_is_full", lambda: True)
     monkeypatch.setattr(resources, "RAM_WAIT_TRIES", 0)
@@ -171,20 +183,24 @@ def test_train_step_shrinks_micro_batch_on_out_of_memory(tmp_path, monkeypatch):
     original = engine.attempt
     seen: list[int] = []
 
-    def flaky(model, optimizer, data, model_cfg, cfg, plan, device, starts,
-              mask=None):
+    def flaky(model, optimizer, data, model_cfg, cfg, plan, device, starts):
         seen.append(plan.batch_size)
         if plan.batch_size > 1:
             raise RuntimeError("not enough memory")
-        return original(model, optimizer, data, model_cfg, cfg, plan, device,
-                        starts, mask)
+        return original(model, optimizer, data, model_cfg, cfg, plan, device, starts)
 
     monkeypatch.setattr(engine, "attempt", flaky)
     monkeypatch.setattr(resources, "machine_is_full", lambda: False)
     quantize.set_qat(True)
     loss_value, changed = engine.train_step(
-        model, optimizer, data, MODEL_CFG, cfg, plan, "cpu",
-        np.random.default_rng(0), None,
+        model,
+        optimizer,
+        data,
+        MODEL_CFG,
+        cfg,
+        plan,
+        "cpu",
+        np.random.default_rng(0),
     )
 
     assert seen == [2, 1]
@@ -197,14 +213,16 @@ def test_chunked_loss_matches_the_whole_batch_loss():
     quantize.set_qat(True)
     x = torch.randint(0, 16, (2, 8))
     y = torch.randint(0, 16, (2, 8))
-    weights = torch.tensor(
-        [[0., 0., 1., 1., 1., 1., 0., 0.],
-         [0., 1., 1., 0., 1., 1., 1., 0.]],
-    )
     cfg = train_cfg(ce_chunk=7)
     plan = plan_for(cfg)
 
-    chunked = loss.loss_for(model, x, y, weights, cfg, plan)
-    whole = loss.loss_for(model, x, y, weights, replace(cfg, ce_chunk=0), plan)
+    chunked = loss.loss_for(model, x, y, cfg, plan)
+    chunked.backward()
+    gradients = [p.grad.clone() for p in model.parameters()]
+    model.zero_grad()
+    whole = loss.loss_for(model, x, y, replace(cfg, ce_chunk=0), plan)
 
+    whole.backward()
+    for p, g in zip(model.parameters(), gradients, strict=True):
+        torch.testing.assert_close(p.grad, g, atol=1e-5, rtol=1e-4)
     assert torch.allclose(chunked, whole, atol=1e-5)

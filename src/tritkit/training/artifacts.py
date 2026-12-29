@@ -55,10 +55,19 @@ def copy_atomic(source: Path, target: Path) -> bool:
     return True
 
 
-def save(model, model_cfg: ModelConfig, tokenizer: Tokenizer,
-         cfg: TrainConfig, step: int, val_loss: float, path: Path,
-         fingerprint: str, *, mode: str | None = None,
-         progress: Progress | None = None) -> None:
+def save(
+    model,
+    model_cfg: ModelConfig,
+    tokenizer: Tokenizer,
+    cfg: TrainConfig,
+    step: int,
+    val_loss: float,
+    path: Path,
+    fingerprint: str,
+    *,
+    mode: str | None = None,
+    progress: Progress | None = None,
+) -> None:
     """Write one checkpoint through the shared atomic saver."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,29 +79,41 @@ def save(model, model_cfg: ModelConfig, tokenizer: Tokenizer,
         tokenizer=tokenizer,
         step=step,
         val_loss=val_loss,
-        quantized=cfg.quantize,
+        quantized=True,
         ternary_group=cfg.ternary_group,
         fingerprint=fingerprint,
         mode=mode,
     )
-    kind = " ternary" if cfg.quantize else ""
+    kind = " ternary"
     emit(
         progress,
         f"saved {path.name}{kind}  step {step}  val {val_loss:.4f}",
     )
 
 
-def save_resume(model, optimizer, rng, eval_rng, step: int,
-                resume_path: Path, fingerprint: str) -> None:
+def save_resume(
+    model, optimizer, rng, eval_rng, step: int, resume_path: Path, fingerprint: str
+) -> None:
     """Write the state a later process needs to continue this run."""
     resume.save(
-        resume_path, model, optimizer, step=step,
-        train_rng=rng, eval_rng=eval_rng, fingerprint=fingerprint,
+        resume_path,
+        model,
+        optimizer,
+        step=step,
+        train_rng=rng,
+        eval_rng=eval_rng,
+        fingerprint=fingerprint,
     )
 
 
-def promote_best(best: Best, best_path: Path, checkpoint_path: Path,
-                 final_step: int, *, progress: Progress | None = None) -> None:
+def promote_best(
+    best: Best,
+    best_path: Path,
+    checkpoint_path: Path,
+    final_step: int,
+    *,
+    progress: Progress | None = None,
+) -> None:
     """Make the checkpoint the best step unless the final step already is."""
     if not best.step or best.step == final_step:
         return

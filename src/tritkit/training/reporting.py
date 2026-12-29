@@ -13,7 +13,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..config import ModelConfig, TrainConfig
-from ..data.records import MIN_ANSWER_CHARS, MIN_TEXT_CHARS
 from ..data.tokenizer import Tokenizer
 from ..errors import CheckpointError
 from . import metadata as schema
@@ -36,36 +35,21 @@ def num(value: float) -> str:
     return "--" if value != value else f"{value:.4f}"
 
 
-def log_eval(step: int, train_loss: float, val_loss: float,
-             max_steps: int | None = None, progress: Progress | None = None,
-             *, best: bool = False) -> None:
+def log_eval(
+    step: int,
+    train_loss: float,
+    val_loss: float,
+    max_steps: int | None = None,
+    progress: Progress | None = None,
+    *,
+    best: bool = False,
+) -> None:
     label = f"{step}/{max_steps}" if max_steps is not None else str(step)
     marker = "  * best" if best else ""
     emit(
         progress,
-        f"step {label:>8} | train {num(train_loss)} | "
-        f"val {val_loss:.4f}{marker}",
+        f"step {label:>8} | train {num(train_loss)} | val {val_loss:.4f}{marker}",
     )
-
-
-def dropped_details(dropped: dict[str, int], mode: str) -> list[str]:
-    """Human-readable reasons for the records that were dropped."""
-    details: list[str] = []
-    if dropped.get("empty"):
-        details.append(f"{dropped['empty']} empty")
-    if dropped.get("short"):
-        if mode == "pretraining":
-            details.append(
-                f"{dropped['short']} short (< {MIN_TEXT_CHARS} chars)"
-            )
-        else:
-            details.append(
-                f"{dropped['short']} short answers "
-                f"(< {MIN_ANSWER_CHARS} chars)"
-            )
-    if dropped.get("duplicate"):
-        details.append(f"{dropped['duplicate']} duplicate")
-    return details
 
 
 def tokens_per_step(plan: Plan, model_cfg: ModelConfig) -> int:
@@ -121,8 +105,7 @@ def _meta_json(meta: dict[str, str], key: str):
         return None
 
 
-def _changed_fields(current: dict, old: dict | None,
-                    prefix: str = "") -> list[str]:
+def _changed_fields(current: dict, old: dict | None, prefix: str = "") -> list[str]:
     if not isinstance(old, dict):
         return []
     changes: list[str] = []
@@ -134,9 +117,14 @@ def _changed_fields(current: dict, old: dict | None,
     return changes
 
 
-def resume_reason(cfg: TrainConfig, checkpoint_path: Path, resume_path: Path,
-                  fingerprint: str, model_cfg: ModelConfig,
-                  tokenizer: Tokenizer) -> str:
+def resume_reason(
+    cfg: TrainConfig,
+    checkpoint_path: Path,
+    resume_path: Path,
+    fingerprint: str,
+    model_cfg: ModelConfig,
+    tokenizer: Tokenizer,
+) -> str:
     """Name the likely reason a saved run cannot be continued."""
     # Lazy import: persistence modules are torch-backed and this function is
     # only reached when a mismatch has to be explained.

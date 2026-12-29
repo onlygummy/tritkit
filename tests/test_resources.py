@@ -36,8 +36,7 @@ def test_micro_batch_never_exceeds_the_effective_batch():
 
 def test_thread_policy_is_physical_minus_one_capped_at_75_percent():
     assert resources.choose_threads(CPU) == 5
-    tight = CpuProbe(physical=8, logical=8, ram_total_gb=16.0,
-                     ram_avail_gb=8.0)
+    tight = CpuProbe(physical=8, logical=8, ram_total_gb=16.0, ram_avail_gb=8.0)
     assert resources.choose_threads(tight) == 6
 
 
@@ -45,9 +44,13 @@ def test_gpu_is_used_only_with_enough_free_vram():
     tiny = GpuProbe(available=True, name="test gpu", total_gb=1.0, free_gb=0.4)
     assert resources.plan_for(CPU, tiny).device == "cpu"
 
-    roomy = GpuProbe(available=True, name="test gpu", total_gb=8.0, free_gb=6.0)
+    roomy = GpuProbe(
+        available=True, name="test gpu", total_gb=8.0, free_gb=6.0, bf16=True
+    )
     plan = resources.plan_for(CPU, roomy)
     assert plan.device == "cuda" and plan.dtype == "bf16"
+    t4 = GpuProbe(available=True, free_gb=10.0, bf16=False)
+    assert resources.plan_for(CPU, t4).dtype == "fp32"
 
 
 def test_ram_guard_halves_the_batch_when_memory_runs_low(monkeypatch):
@@ -55,8 +58,9 @@ def test_ram_guard_halves_the_batch_when_memory_runs_low(monkeypatch):
     monkeypatch.setattr(resources, "psutil", _FakePsutil(available_gb=0.5))
     adjusted = resources.throttle_if_low_ram(plan)
     assert (adjusted.batch_size, adjusted.grad_accum) == (16, 2)
-    assert adjusted.batch_size * adjusted.grad_accum == \
-        plan.batch_size * plan.grad_accum
+    assert (
+        adjusted.batch_size * adjusted.grad_accum == plan.batch_size * plan.grad_accum
+    )
 
 
 def test_ram_guard_leaves_roomy_machines_alone(monkeypatch):

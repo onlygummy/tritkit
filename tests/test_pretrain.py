@@ -104,3 +104,77 @@ def test_windows_cross_shards(tmp_path, monkeypatch):
     expected = np.frombuffer(b"".join(p.read_bytes() for p in paths), dtype=np.uint16)
     np.testing.assert_array_equal(stream[3:17], expected[3:17])
     np.testing.assert_array_equal(stream[5:10], expected[5:10])
+
+
+def test_text_cache_and_native_export(tmp_path):
+    import torch
+
+    from tritkit import estimate
+    from tritkit.training.checkpoint import load
+
+    path = tmp_path / "docs.txt"
+    path.write_text("\n".join(row["text"] for row in rows()))
+    source = DatasetConfig(path, corpus_tokens=5000)
+    cfg = ModelConfig(d_model=16, n_heads=2, n_layers=1, block_size=8, vocab_size=300)
+    train = TrainConfig(
+        effective_batch=2, batch_size=2, ternary_group=16, eval_batches=1
+    )
+    result = pretrain(
+        source,
+        model=cfg,
+        train=train,
+        tokens=16,
+        output=tmp_path / "out",
+        cache_dir=tmp_path / "cache",
+        export=("ternary",),
+    )
+    assert result.test_loss > 0
+    assert (
+        prepare(source, tmp_path / "cache", 300, 100000, 8, train.seed)[0]
+        == result.cache_dir
+    )
+    a = load(result.checkpoint)
+    b = load(result.exports["ternary"])
+    assert a.tokenizer.encode("ไทย") == b.tokenizer.encode("ไทย")
+    for x, y in zip(a.model.parameters(), b.model.parameters(), strict=True):
+        assert torch.equal(x, y)
+    assert estimate(a.model_config, train=train).parameters == result.params
+
+
+def test_exhausted_cache_reused(tmp_path):
+    path = tmp_path / "local.txt"
+    path.write_text("\n".join(row["text"] for row in rows()))
+    source = DatasetConfig(path)
+    first, info = prepare(source, tmp_path / "cache", 300, 500000, 8, 42)
+    assert info["exhausted"]
+    assert prepare(source, tmp_path / "cache", 300, 6000000, 8, 42)[0] == first
+
+
+def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
+    from tritkit import generate
+    from tritkit.training import engine
+
+    calls = []
+    original = engine.evaluate
+
+    def observe(model, data, model_cfg, cfg, *args):
+        calls.append(cfg.eval_batches)
+        return original(model, data, model_cfg, cfg, *args)
+
+    monkeypatch.setattr(engine, "evaluate", observe)
+    path = tmp_path / "local.txt"
+    path.write_text("\n".join(row["text"] for row in rows()))
+    result = pretrain(
+        path,
+        model=ModelConfig(
+            d_model=16, n_heads=2, n_layers=1, block_size=8, vocab_size=300
+        ),
+        train=TrainConfig(batch_size=2, effective_batch=2, ternary_group=16),
+        tokens=1,
+        output=tmp_path / "out",
+        cache_dir=tmp_path / "cache",
+    )
+    assert calls == [1, 1, 1]
+    assert generate(result.checkpoint, "ไทย", max_new_tokens=5) == generate(
+        result.exports["ternary"], "ไทย", max_new_tokens=5
+    )
