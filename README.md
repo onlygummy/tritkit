@@ -26,6 +26,9 @@ TQ1_0 GGUF in llama.cpp.
 - **Reliable evaluation and run metrics.** Compare models on fixed held-out
   windows, distinguish completed updates from the best exported checkpoint,
   and inspect per-run JSONL metrics.
+- **Quality-aware automatic training.** Audit corpus and tokenizer statistics,
+  filter conservative corruption signals, adjust evaluation cadence, reduce
+  learning rate on a validation plateau, and stop early when justified.
 
 ## Quickstart
 
@@ -94,7 +97,8 @@ budget. To run a shorter or longer experiment on the same corpus, pass `tokens`.
 run = pretrain("aisingapore/WangchanLION-Curated", tokens=10_000_000)
 ```
 
-The budget rounds up to a whole optimizer update. Each update processes
+The budget rounds up to a whole optimizer update. With eligible adaptive
+training it is an upper bound, not a promise to execute every update. Each update processes
 `effective_batch * block_size` tokens. By default TritKit draws shuffled
 non-overlapping, complete context windows before repeating an epoch (an
 incomplete trailing window is skipped). A shorter budget can stop partway
@@ -132,6 +136,63 @@ Available presets are `nano`, `micro`, `tiny`, `small`, `medium`, `large`,
 budget such as `parameters="10M"` to `pretrain()`. Counts in `estimate()`
 assume the target vocabulary. `run.params` reflects the fitted vocabulary.
 
+## Quality-aware training
+
+The default policy is deliberately bounded and reproducible. It does not
+choose a new model architecture, increase your token budget, or tune on the
+test split.
+
+- Corpus preparation counts scanned, skipped, duplicate and accepted
+  documents and reports fitted vocabulary and token density per split.
+  The default conservative filter excludes embedded control characters and
+  exceptionally long repetitions of one alphanumeric character that dominate
+  a document. It does not enforce whitespace-based language rules (important
+  for Thai), remove near-duplicates semantically, or claim to judge factual
+  quality. Use `DatasetConfig(..., quality_filter="audit")` to flag these
+  signals without additional filtering. Existing exact deduplication and
+  normalization still apply. The cache manifest is versioned; newer runs
+  rebuild old-format corpus caches rather than mixing filter policies.
+  Resume an interrupted pre-quality run with its original code revision, or
+  start a new output directory; its run identity is not silently rewritten.
+- Adaptation is enabled only with at least 100 scheduled updates and 32
+  complete, fixed validation windows under the default policy. Short smoke
+  tests and tiny held-out sets keep the regular fixed schedule. When eligible,
+  TritKit adjusts evaluation intervals and limits evaluation volume.
+- If validation fails to improve by at least 0.005 loss units for three
+  eligible evaluations, the next learning rate is multiplied by 0.5. After
+  two reductions and another plateau, training stops early. The best
+  checkpoint is still selected by strict minimum validation loss, regardless
+  of the patience threshold. Learning-rate policy and patience resume with
+  the optimizer state.
+- The held-out test split is evaluated only after selection. The new
+  `quality_report.json` includes data counts, tokenizer statistics, baseline
+  and selected validation loss/perplexity, test loss, token/parameter ratios,
+  planned vs completed updates, policy decisions and diagnostic advice.
+  Loss alone is not proof of quality, and comparisons across tokenizers or
+  different evaluation inputs are not reliable.
+
+The simple API uses the defaults:
+
+```python
+run = pretrain("./data")
+print(run.stop_reason, run.step, run.planned_steps)
+print(run.quality_report_path)
+```
+
+For experiments that need a fixed update budget, disable early stopping, or
+disable the policy entirely to preserve a fixed evaluation/LR schedule:
+
+```python
+from tritkit import QualityConfig, TrainConfig, pretrain
+
+run = pretrain(
+    "./data",
+    train=TrainConfig(quality=QualityConfig(early_stopping=False)),
+)
+# For a controlled fixed-schedule baseline:
+# TrainConfig(quality=QualityConfig(enabled=False))
+```
+
 ## Open the exported GGUF
 
 `run.gguf_path` points to `checkpoint.ternary.gguf`. The file uses GPT-NeoX
@@ -161,7 +222,7 @@ sessions. Use the same device type (CPU or CUDA) for exact RNG restoration.
 Checkpoint and optimizer state are committed as a recoverable pair;
 training resumes from the last completed update rather than an interrupted
 partial update. Changing training settings or sampling semantics requires a
-new run.
+new run. The adaptive policy is part of the run identity.
 
 The returned `run.step` counts completed optimizer updates, while
 `run.best_step` and `run.best_val_loss` identify the checkpoint selected during

@@ -10,6 +10,7 @@ from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass
 from itertools import chain
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -19,6 +20,33 @@ from .tokenizer import END, BPETokenizer
 
 SHARD_TOKENS = 16_777_216
 PARTS = ("val", "test", "train")
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+REPETITION = re.compile(r"([^\W_])\1{63,}", re.UNICODE)
+AUDIT_KEYS = (
+    "scanned",
+    "missing_text",
+    "empty_or_replacement",
+    "thai_filtered",
+    "duplicates",
+    "flagged_control",
+    "flagged_repetition",
+    "quality_rejected",
+    "accepted",
+)
+
+
+def noise_reason(text: str) -> str | None:
+    """Conservative, language-neutral corruption signals, not semantic grading."""
+    if CONTROL.search(text):
+        return "flagged_control"
+    # Avoid rejecting normal punctuation, Thai without spaces, code indentation,
+    # repeated words, tables or short sequences. Only exceptionally long runs
+    # of one alphanumeric character dominating a document are flagged.
+    if any(
+        len(m.group()) >= max(64, len(text) // 2) for m in REPETITION.finditer(text)
+    ):
+        return "flagged_repetition"
+    return None
 
 
 @dataclass(frozen=True)
@@ -31,12 +59,15 @@ class DatasetConfig:
     # Optional preparation target, independent of the training token budget.
     # None uses the library's default.
     corpus_tokens: int | None = None
+    quality_filter: Literal["conservative", "audit"] = "conservative"
 
     def __post_init__(self) -> None:
         if self.corpus_tokens is not None and (
             type(self.corpus_tokens) is not int or self.corpus_tokens < 1
         ):
             raise DataError("corpus_tokens must be a positive integer")
+        if self.quality_filter not in ("conservative", "audit"):
+            raise DataError("quality_filter must be 'conservative' or 'audit'")
 
 
 def digest(path):
@@ -74,16 +105,19 @@ def remote_rows(cfg, revision, seed, cache):
     yield from rows.shuffle(seed=seed, buffer_size=1000)
 
 
-def documents(rows, cfg):
+def documents(rows, cfg, audit: dict[str, int] | None = None):
+    if audit is None:
+        audit = dict.fromkeys(AUDIT_KEYS, 0)
     # An empty SQLite filename creates a private temporary database.
     with closing(sqlite3.connect("")) as seen:
         seen.execute("PRAGMA cache_size=-4096")
         seen.execute("CREATE TABLE docs (hash BLOB PRIMARY KEY) WITHOUT ROWID")
-        yield from _unique(rows, cfg, seen)
+        yield from _unique(rows, cfg, seen, audit)
 
 
-def _unique(rows, cfg, seen):
+def _unique(rows, cfg, seen, audit):
     for row in rows:
+        audit["scanned"] += 1
         if not isinstance(row, dict):
             raise DataError("Expected a document object")
         if cfg.text_field:
@@ -95,19 +129,30 @@ def _unique(rows, cfg, seen):
                     str(row.get(k) or "") for k in ("instruction", "input", "output")
                 )
         if not isinstance(text, str):
+            audit["missing_text"] += 1
             continue
         text = unicodedata.normalize("NFC", text).strip()
         if not text or "�" in text:
+            audit["empty_or_replacement"] += 1
             continue
         if cfg.thai and (
             not 80 <= len(text) <= 100000
             or sum("ก" <= c <= "๛" for c in text) < len(text) * 0.1
         ):
+            audit["thai_filtered"] += 1
             continue
+        reason = noise_reason(text)
+        if reason is not None:
+            audit[reason] += 1
+            if cfg.quality_filter == "conservative":
+                audit["quality_rejected"] += 1
+                continue
         key = re.sub(r"\s+", " ", text.casefold())
         h = hashlib.sha256(key.encode()).digest()
         if not seen.execute("INSERT OR IGNORE INTO docs VALUES (?)", (h,)).rowcount:
+            audit["duplicates"] += 1
             continue
+        audit["accepted"] += 1
         bucket = int.from_bytes(h[:4], "big") % 100
         yield PARTS[min(bucket, 2)], text
 
@@ -133,12 +178,18 @@ def build(folder, docs, vocab, target, minimum):
     tok.save(folder / "tokenizer.json")
     counts = dict.fromkeys(PARTS, 0)
     records = dict.fromkeys(PARTS, 0)
+    characters = dict.fromkeys(PARTS, 0)
+    utf8_bytes = dict.fromkeys(PARTS, 0)
+    text_tokens = dict.fromkeys(PARTS, 0)
     with ExitStack() as stack:
         files = {
             p: stack.enter_context((folder / f"{p}.bin").open("wb")) for p in PARTS
         }
         for part, text in chain(prefix, docs):
             ids = tok.encode(text) + [tok.special(END)]
+            characters[part] += len(text)
+            utf8_bytes[part] += len(text.encode("utf-8"))
+            text_tokens[part] += len(ids) - 1
             values = np.asarray(ids, dtype=np.uint16)
             while len(values):
                 index, offset = divmod(counts[part], SHARD_TOKENS)
@@ -165,6 +216,20 @@ def build(folder, docs, vocab, target, minimum):
         "full_prefix": read_all,
         "tokens": counts,
         "records": records,
+        "tokenizer_quality": {
+            "requested_vocab": vocab,
+            "fitted_vocab": tok.vocab_size,
+            "splits": {
+                p: {
+                    "characters": characters[p],
+                    "utf8_bytes": utf8_bytes[p],
+                    "text_tokens": text_tokens[p],
+                    "tokens_per_character": text_tokens[p] / max(1, characters[p]),
+                    "bytes_per_token": utf8_bytes[p] / max(1, text_tokens[p]),
+                }
+                for p in PARTS
+            },
+        },
         "sha256": {f.name: digest(f) for f in folder.iterdir()},
     }
 
@@ -195,7 +260,7 @@ def prepare(cfg, root, vocab, target, block, seed):
     # This preserves reuse of existing caches for the same source.
     dataset.pop("corpus_tokens")
     spec = dict(
-        version=4,
+        version=5,
         dataset=dataset,
         revision=revision,
         vocab=vocab,
@@ -234,8 +299,10 @@ def prepare(cfg, root, vocab, target, block, seed):
         base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=base) as tmp:
             stage = Path(tmp)
-            with closing(documents(rows, cfg)) as docs:
+            audit = dict.fromkeys(AUDIT_KEYS, 0)
+            with closing(documents(rows, cfg, audit)) as docs:
                 info = build(stage, docs, vocab, target, block + 2)
+            info["data_quality"] = {"filter": cfg.quality_filter, **audit}
             info["spec"] = spec
             info["corpus_target"] = target
             (stage / "manifest.json").write_text(

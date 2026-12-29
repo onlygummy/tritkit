@@ -15,6 +15,7 @@ RNG_TRAIN = "llm.rng.train"
 RNG_EVAL = "llm.rng.eval"
 OPTIMIZER_SCALARS = "llm.optimizer.scalars"
 GRAD_SCALER = "llm.optimizer.grad_scaler"
+QUALITY_STATE = "llm.quality.state"
 TORCH_RNG = "rng.torch"
 
 CURRENT_FORMAT = "3"

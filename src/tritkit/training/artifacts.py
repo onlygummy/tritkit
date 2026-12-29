@@ -96,7 +96,14 @@ def save(
 
 
 def save_resume(
-    model, optimizer, rng, eval_rng, step: int, resume_path: Path, fingerprint: str
+    model,
+    optimizer,
+    rng,
+    eval_rng,
+    step: int,
+    resume_path: Path,
+    fingerprint: str,
+    quality_state: dict | None = None,
 ) -> None:
     """Write the state a later process needs to continue this run."""
     resume.save(
@@ -107,6 +114,7 @@ def save_resume(
         train_rng=rng,
         eval_rng=eval_rng,
         fingerprint=fingerprint,
+        quality_state=quality_state,
     )
 
 
@@ -206,6 +214,7 @@ def save_pair(
     *,
     mode=None,
     progress=None,
+    quality_state: dict | None = None,
 ) -> None:
     """Stage both files, then atomically commit their unique generation pointer.
 
@@ -238,6 +247,7 @@ def save_pair(
         step,
         generation / "resume.safetensors",
         fingerprint,
+        quality_state=quality_state,
     )
     if best_path.exists():
         meta = checkpoint_metadata(best_path)

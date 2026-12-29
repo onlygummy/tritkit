@@ -23,6 +23,7 @@ uv run python benchmarks/bench_train.py --preset micro --data ./data --tokens 81
 | `--preset` | `nano` | Real aligned model preset |
 | `--effective-batch` | `32` | Effective batch size |
 | `--batch-size` | Effective batch | Requested microbatch |
+| `--adaptive-quality` | Off | Allow validation-driven LR reductions and early stop |
 | `--d-model` | Preset width | Model width (must be divisible by 256) |
 | `--n-layers` | Preset layers | Number of layers |
 | `--n-heads` | Preset heads | Number of attention heads |
@@ -32,7 +33,9 @@ uv run python benchmarks/bench_train.py --preset micro --data ./data --tokens 81
 | `--results` | `benchmarks/results` | JSON result per run |
 
 The script lives outside `src/`, so the wheel does not include it. It disables
-GGUF export and automatic resume to measure a fresh training run. Width must
+GGUF export and automatic resume to measure a fresh training run. Adaptive
+quality policy is off by default for a fixed update budget; enable it with
+`--adaptive-quality` for policy experiments. Width must
 be divisible by the default ternary group size (256): the historical width of
 128 left several projections unquantized and is not representative of a fully
 ternary preset.

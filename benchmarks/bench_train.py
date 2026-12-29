@@ -25,7 +25,7 @@ from pathlib import Path
 import psutil
 
 import tritkit
-from tritkit import Config, TrainConfig
+from tritkit import Config, QualityConfig, TrainConfig
 
 SAMPLE_SECONDS = 0.05
 
@@ -73,6 +73,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--preset", choices=tuple(tritkit.PRESETS), default="nano")
     parser.add_argument("--effective-batch", type=int, default=32)
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument(
+        "--adaptive-quality",
+        action="store_true",
+        help="Allow validation-driven LR and early stopping; default is a fixed budget benchmark.",
+    )
     parser.add_argument("--d-model", type=int)
     parser.add_argument("--n-layers", type=int)
     parser.add_argument("--n-heads", type=int)
@@ -100,6 +105,7 @@ def build_config(args: argparse.Namespace, stamp: str) -> Config:
             args.effective_batch if args.batch_size is None else args.batch_size
         ),
         resume=False,
+        quality=QualityConfig(enabled=args.adaptive_quality),
     )
     # No export: report training only; the llama.cpp integration covers export.
     return Config(
@@ -190,6 +196,7 @@ def result_payload(
         "rss_min_mib": round(sampler.min_mib, 1),
         "rss_max_mib": round(sampler.max_mib, 1),
         "requested_training_tokens": args.tokens,
+        "adaptive_quality": args.adaptive_quality,
         "preset": args.preset,
         "model": asdict(config.model),
         "effective_batch": args.effective_batch,
@@ -203,6 +210,11 @@ def result_payload(
             {
                 "elapsed_seconds": round(result.elapsed, 3),
                 "step": result.step,
+                "planned_steps": getattr(result, "planned_steps", None),
+                "stop_reason": getattr(result, "stop_reason", None),
+                "quality_report": str(config.output / "quality_report.json")
+                if (config.output / "quality_report.json").is_file()
+                else None,
                 "best_step": getattr(result, "best_step", None),
                 "mode": result.mode,
                 "params": result.params,

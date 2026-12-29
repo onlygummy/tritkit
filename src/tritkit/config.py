@@ -72,6 +72,42 @@ class ModelConfig:
 
 
 @dataclass(frozen=True)
+class QualityConfig:
+    """Bounded validation-driven adaptation; never tunes on the test split.
+
+    Small/short runs deliberately keep their fixed schedule. The training token
+    budget is an upper bound when early stopping is enabled and eligible.
+    """
+
+    enabled: bool = True
+    min_steps: int = 100
+    min_eval_windows: int = 32
+    patience: int = 3
+    min_delta: float = 0.005
+    lr_factor: float = 0.5
+    max_lr_reductions: int = 2
+    early_stopping: bool = True
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool or type(self.early_stopping) is not bool:
+            raise ConfigError("quality flags must be booleans")
+        for value in (self.min_steps, self.min_eval_windows, self.patience):
+            if type(value) is not int or value < 1:
+                raise ConfigError(
+                    "quality min_steps, min_eval_windows and patience must be positive integers"
+                )
+        if (
+            type(self.max_lr_reductions) is not int
+            or not 0 <= self.max_lr_reductions <= 10
+        ):
+            raise ConfigError("quality max_lr_reductions must be an integer in [0, 10]")
+        if not 0 <= self.min_delta < float("inf"):
+            raise ConfigError("quality min_delta must be finite and nonnegative")
+        if not 0.1 <= self.lr_factor < 1:
+            raise ConfigError("quality lr_factor must be in [0.1, 1)")
+
+
+@dataclass(frozen=True)
 class TrainConfig:
     """Optimisation, evaluation and quantisation settings.
 
@@ -97,6 +133,7 @@ class TrainConfig:
     # Cover all full nonoverlapping windows once per epoch by default.
     # "random" retains the with-replacement sampler for experiments.
     sampling: Literal["epoch", "random"] = "epoch"
+    quality: QualityConfig = field(default_factory=QualityConfig)
     # Tokens scored per cross-entropy slice. Zero scores a whole batch at
     # once; the slice keeps the logit matrix out of the step's peak memory.
     ce_chunk: int = 2048
@@ -138,6 +175,8 @@ class TrainConfig:
             raise ConfigError(f"grad_clip must be positive, got {self.grad_clip}")
         if self.eval_interval < 1 or self.eval_batches < 1:
             raise ConfigError("eval_interval and eval_batches must be positive")
+        if not isinstance(self.quality, QualityConfig):
+            raise ConfigError("quality must be a QualityConfig")
         if self.sampling not in ("epoch", "random"):
             raise ConfigError("sampling must be 'epoch' or 'random'")
         if self.checkpoint_interval < 1:

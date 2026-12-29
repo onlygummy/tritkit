@@ -45,10 +45,17 @@ class Info:
 class State:
     """What a resumed run needs: where it was and what it had drawn."""
 
-    def __init__(self, step: int, train_rng: dict, eval_rng: dict) -> None:
+    def __init__(
+        self,
+        step: int,
+        train_rng: dict,
+        eval_rng: dict,
+        quality_state: dict | None = None,
+    ) -> None:
         self.step = step
         self.train_rng = train_rng
         self.eval_rng = eval_rng
+        self.quality_state = quality_state
 
 
 def save(
@@ -60,6 +67,7 @@ def save(
     train_rng: np.random.Generator,
     eval_rng: np.random.Generator,
     fingerprint: str,
+    quality_state: dict | None = None,
 ) -> None:
     """Write the resumable state beside the checkpoint, atomically."""
     path = Path(path)
@@ -96,6 +104,8 @@ def save(
         schema.RNG_EVAL: json.dumps(eval_rng.bit_generator.state),
         schema.FINGERPRINT: fingerprint,
     }
+    if quality_state is not None:
+        metadata[schema.QUALITY_STATE] = json.dumps(quality_state, allow_nan=False)
     if scalars:
         metadata[schema.OPTIMIZER_SCALARS] = json.dumps(scalars)
     scale = scaler_state(optimizer)
@@ -163,6 +173,9 @@ def load(
             eval_rng = json.loads(metadata[schema.RNG_EVAL])
             scalars = json.loads(metadata.get(schema.OPTIMIZER_SCALARS, "{}"))
             scale = json.loads(metadata.get(schema.GRAD_SCALER, "null"))
+            quality_state = json.loads(metadata.get(schema.QUALITY_STATE, "null"))
+            if quality_state is not None and not isinstance(quality_state, dict):
+                return None
             if scale is not None and not isinstance(scale, dict):
                 return None
             torch_state = handle.get_tensor(schema.TORCH_RNG)
@@ -208,7 +221,12 @@ def load(
                     optimizer.state.setdefault(by_name[name], {})[slot] = value
 
             restore_scaler_state(optimizer, scale)
-            return State(step=step, train_rng=train_rng, eval_rng=eval_rng)
+            return State(
+                step=step,
+                train_rng=train_rng,
+                eval_rng=eval_rng,
+                quality_state=quality_state,
+            )
     except Exception:
         return None
 

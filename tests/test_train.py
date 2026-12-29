@@ -475,3 +475,108 @@ def test_test_evaluation_exhaustion_preserves_completed_training(tmp_path, monke
     outcome = loop.fit(**args, test_data=test_data)
     assert outcome.completed_step == 2 and outcome.test_loss is not None
     assert not artifacts.has_pair(args["resume_path"])
+
+
+def test_adaptive_training_resume_keeps_reduced_lr_and_stops_at_plateau(
+    tmp_path, monkeypatch
+):
+    from tritkit import QualityConfig
+    from tritkit.utils import lr_at
+
+    q = QualityConfig(
+        min_steps=1,
+        min_eval_windows=2,
+        patience=1,
+        min_delta=0.01,
+        max_lr_reductions=1,
+        lr_factor=0.5,
+    )
+    cfg = train_cfg(max_steps=8, eval_interval=1, checkpoint_interval=99, quality=q)
+    args = fit_args(tmp_path, cfg)
+    original_throttle = engine.maybe_throttle
+    test_data = token_data(2)
+    losses = []
+
+    def constant_validation(model, data, *a, **kwargs):
+        # The test set is deliberately different. It must not influence decisions.
+        if data is test_data:
+            return 0.25
+        losses.append(1.0)
+        return 1.0
+
+    def interrupt(plan, step, *a, **kwargs):
+        if step == 3:
+            raise KeyboardInterrupt
+        return original_throttle(plan, step, *a, **kwargs)
+
+    monkeypatch.setattr(engine, "evaluate", constant_validation)
+    monkeypatch.setattr(engine, "maybe_throttle", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        loop.fit(**args, test_data=test_data)
+    assert resume.info(args["resume_path"]).step == 2
+    monkeypatch.setattr(engine, "maybe_throttle", original_throttle)
+    outcome = loop.fit(**args, test_data=test_data)
+    assert outcome.step == 3 and outcome.best_step == 1
+    assert outcome.stop_reason == "validation_plateau"
+    assert [d["action"] for d in outcome.quality["decisions"]] == [
+        "reduce_lr",
+        "early_stop",
+    ]
+    assert outcome.test_loss == 0.25
+    entries = [
+        json.loads(line)
+        for line in (tmp_path / "metrics.jsonl").read_text().splitlines()
+    ]
+    updates = [r for r in entries if r["event"] == "train"]
+    assert [r["step"] for r in updates] == [1, 2, 3]
+    assert updates[-1]["learning_rate"] == pytest.approx(
+        lr_at(3, cfg.lr, cfg.warmup_steps, cfg.max_steps, cfg.min_lr_ratio) * 0.5
+    )
+    assert (
+        entries[-1]["processed_tokens"]
+        == 3 * cfg.effective_batch * MODEL_CFG.block_size
+    )
+
+
+def test_early_stopped_run_resumes_final_evaluation_without_more_updates(
+    tmp_path, monkeypatch
+):
+    from tritkit import QualityConfig
+
+    cfg = train_cfg(
+        max_steps=8,
+        eval_interval=1,
+        checkpoint_interval=99,
+        quality=QualityConfig(
+            min_steps=1, min_eval_windows=2, patience=1, max_lr_reductions=0
+        ),
+    )
+    args = fit_args(tmp_path, cfg)
+    test_data = token_data(2)
+    original_train = engine.train_step
+    updates = []
+    failed = False
+
+    def track(*a, **kwargs):
+        result = original_train(*a, **kwargs)
+        updates.append(1)
+        return result
+
+    def evaluate(model, data, *a, **kwargs):
+        nonlocal failed
+        if data is test_data and not failed:
+            failed = True
+            raise engine.MemoryExhausted("test evaluation interrupted")
+        return 2.0
+
+    monkeypatch.setattr(engine, "train_step", track)
+    monkeypatch.setattr(engine, "evaluate", evaluate)
+    with pytest.raises(
+        OutOfMemoryError, match="completed training state was preserved"
+    ):
+        loop.fit(**args, test_data=test_data)
+    assert resume.info(args["resume_path"]).step == 2
+    assert len(updates) == 2
+    outcome = loop.fit(**args, test_data=test_data)
+    assert outcome.completed_step == 2 and outcome.stop_reason == "validation_plateau"
+    assert len(updates) == 2
