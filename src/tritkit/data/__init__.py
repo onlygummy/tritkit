@@ -1,1 +1,1 @@
-"""Input loading, detection, validation, tokenization and batching."""
+"""Document streaming, tokenization and batching."""

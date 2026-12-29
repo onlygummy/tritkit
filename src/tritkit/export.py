@@ -1,7 +1,7 @@
 """Export a trained checkpoint to GGUF (llama.cpp) or ONNX.
 
-The checkpoint is loaded first, so ternary weights are dequantized before the
-export. GGUF targets llama.cpp's ``gptneox`` architecture: pre-norm sequential
+TritKit GGUF preserves packed ternary values. The portable GGUF and ONNX paths dequantize before
+export. Portable GGUF targets llama.cpp's ``gptneox`` architecture: pre-norm sequential
 blocks, LayerNorm, GELU and RoPE. The model uses adjacent-pair RoPE while
 llama.cpp's GPT-NeoX uses split-half (NEOX) RoPE, so query and key rows are
 permuted per head on export; value rows and projections stay in model order.
@@ -17,12 +17,11 @@ import os
 from pathlib import Path
 
 from .config import normalise_exports
-from .data.tokenizer import END, USER, BPETokenizer
+from .data.tokenizer import BOS, END, BPETokenizer
 from .errors import ExportError
 
 GGUF_HINT = (
-    "GGUF export requires the 'gguf' package; run 'uv sync' or "
-    "reinstall tritkit"
+    "GGUF export requires the 'gguf' package; run 'uv sync' or reinstall tritkit"
 )
 ONNX_HINT = (
     "ONNX export requires the 'onnx' package; install it with "
@@ -52,10 +51,19 @@ def write_exports(
 
     from .training.checkpoint import load as load_checkpoint
 
-    ckpt = load_checkpoint(checkpoint_path)
+    ckpt = None
     written: dict[str, Path] = {}
     for name in names:
         target = output_dir / f"{checkpoint_path.stem}.{name}"
+        if name == "ternary":
+            from .native import write_ternary
+
+            target = target.with_suffix(".ternary.gguf")
+            write_ternary(checkpoint_path, target)
+            written[name] = target
+            continue
+        if ckpt is None:
+            ckpt = load_checkpoint(checkpoint_path)
         if name == "gguf":
             _write_gguf(ckpt, target)
         else:
@@ -91,9 +99,7 @@ def _permute_neox_rows(weight, n_heads: int):
         )
     heads = weight.reshape(n_heads, head_dim, cols)
     # Adjacent (2i, 2i+1) pairs become (i, i + head_dim / 2).
-    reordered = np.concatenate(
-        (heads[:, 0::2, :], heads[:, 1::2, :]), axis=1
-    )
+    reordered = np.concatenate((heads[:, 0::2, :], heads[:, 1::2, :]), axis=1)
     return np.ascontiguousarray(reordered).reshape(rows, cols)
 
 
@@ -142,17 +148,21 @@ def _write_gguf(ckpt, target: Path) -> None:
         writer.add_rope_dimension_count(head_dim)
         writer.add_rope_freq_base(float(ROPE_BASE))
         writer.add_parallel_residual(False)
-        writer.add_file_type(int(
-            gguf.LlamaFileType.MOSTLY_Q8_0
-            if quantize else gguf.LlamaFileType.ALL_F32
-        ))
+        writer.add_file_type(
+            int(
+                gguf.LlamaFileType.MOSTLY_Q8_0
+                if quantize
+                else gguf.LlamaFileType.ALL_F32
+            )
+        )
         if quantize:
             writer.add_quantization_version(gguf.GGML_QUANT_VERSION)
         _add_tokenizer_metadata(writer, ckpt.tokenizer, gguf)
 
         def as_array(tensor):
             return (
-                tensor.detach().to(device="cpu", dtype=torch.float32)
+                tensor.detach()
+                .to(device="cpu", dtype=torch.float32)
                 .contiguous()
                 .numpy()
             )
@@ -160,9 +170,7 @@ def _write_gguf(ckpt, target: Path) -> None:
         def add(name: str, array) -> None:
             array = np.ascontiguousarray(array, dtype=np.float32)
             if quantize and array.ndim == 2 and array.shape[-1] % 32 == 0:
-                writer.add_tensor(
-                    name, quants.quantize(array, q8), raw_dtype=q8
-                )
+                writer.add_tensor(name, quants.quantize(array, q8), raw_dtype=q8)
             else:
                 writer.add_tensor(name, array)
 
@@ -184,22 +192,18 @@ def _write_gguf(ckpt, target: Path) -> None:
 
             qkv = as_array(block.attn.qkv.weight)
             q = _permute_neox_rows(qkv[:d_model], n_heads)
-            k = _permute_neox_rows(qkv[d_model:2 * d_model], n_heads)
-            v = qkv[2 * d_model:]
+            k = _permute_neox_rows(qkv[d_model : 2 * d_model], n_heads)
+            v = qkv[2 * d_model :]
             add(
                 f"{prefix}.attn_qkv.weight",
                 np.concatenate((q, k, v), axis=0),
             )
-            add_bias(
-                f"{prefix}.attn_qkv.bias", block.attn.qkv, 3 * d_model
-            )
+            add_bias(f"{prefix}.attn_qkv.bias", block.attn.qkv, 3 * d_model)
             add(
                 f"{prefix}.attn_output.weight",
                 as_array(block.attn.proj.weight),
             )
-            add_bias(
-                f"{prefix}.attn_output.bias", block.attn.proj, d_model
-            )
+            add_bias(f"{prefix}.attn_output.bias", block.attn.proj, d_model)
 
             ffn = block.ff.net
             add(f"{prefix}.ffn_norm.weight", as_array(block.ln2.weight))
@@ -257,8 +261,7 @@ def _add_tokenizer_metadata(writer, tokenizer, gguf) -> None:
         if isinstance(item, dict) and item.get("special")
     }
     token_types = [
-        int(gguf.TokenType.CONTROL if index in special
-            else gguf.TokenType.NORMAL)
+        int(gguf.TokenType.CONTROL if index in special else gguf.TokenType.NORMAL)
         for index in range(len(token_list))
     ]
     merges = [
@@ -272,7 +275,7 @@ def _add_tokenizer_metadata(writer, tokenizer, gguf) -> None:
     writer.add_token_types(token_types)
     if merges:
         writer.add_token_merges(merges)
-    writer.add_bos_token_id(int(tokenizer.special(USER)))
+    writer.add_bos_token_id(int(tokenizer.special(BOS)))
     writer.add_eos_token_id(int(tokenizer.special(END)))
     writer.add_add_bos_token(False)
     writer.add_add_eos_token(False)

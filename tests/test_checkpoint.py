@@ -1,21 +1,24 @@
-
 import pytest
 import torch
 from safetensors import safe_open
 
 from tritkit.config import ModelConfig
-from tritkit.data.tokenizer import CharTokenizer
+from tritkit.data.tokenizer import BPETokenizer
 from tritkit.errors import CheckpointError
 from tritkit.model import GPT
 from tritkit.training import checkpoint
 
-TOKENIZER = CharTokenizer.train("abc def\n")
+TOKENIZER = BPETokenizer.train("abc def\n")
 
 
 def tiny_model(d_model=32, n_heads=2, n_layers=2):
     cfg = ModelConfig(
-        vocab_size=len(TOKENIZER.itos), d_model=d_model, n_heads=n_heads,
-        n_layers=n_layers, block_size=8, dropout=0.0,
+        vocab_size=TOKENIZER.vocab_size,
+        d_model=d_model,
+        n_heads=n_heads,
+        n_layers=n_layers,
+        block_size=8,
+        dropout=0.0,
     )
     torch.manual_seed(0)
     return GPT(cfg, ternary_group=128), cfg
@@ -46,11 +49,10 @@ def test_roundtrip_restores_every_weight(tmp_path):
 
 def test_header_carries_config_and_metrics(tmp_path):
     model, cfg = tiny_model()
-    path = write(tmp_path / "ckpt.safetensors", model, cfg, step=42,
-                 val_loss=0.5)
+    path = write(tmp_path / "ckpt.safetensors", model, cfg, step=42, val_loss=0.5)
     loaded = checkpoint.load(path)
     assert loaded.model_config == cfg
-    assert loaded.tokenizer.itos == TOKENIZER.itos
+    assert loaded.tokenizer.to_dict() == TOKENIZER.to_dict()
     assert loaded.step == 42
     assert loaded.val_loss == 0.5
     assert checkpoint.metadata(path)["llm.fingerprint"] == "fp"
@@ -80,21 +82,19 @@ def test_metadata_is_readable_without_building_the_model(tmp_path):
 
 def test_mode_is_stored_and_loaded(tmp_path):
     model, cfg = tiny_model()
-    path = write(tmp_path / "mode.safetensors", model, cfg,
-                 mode="instruction")
-    assert checkpoint.metadata(path)["llm.mode"] == "instruction"
-    assert checkpoint.load(path).mode == "instruction"
+    path = write(tmp_path / "mode.safetensors", model, cfg, mode="pretraining")
+    assert checkpoint.metadata(path)["llm.mode"] == "pretraining"
+    assert checkpoint.load(path).mode == "pretraining"
 
     plain = write(tmp_path / "plain.safetensors", model, cfg)
-    assert checkpoint.load(plain).mode is None
+    assert checkpoint.load(plain).mode == "pretraining"
 
 
-def test_checkpoint_records_format_version_and_rejects_unknown(tmp_path,
-                                                               monkeypatch):
+def test_checkpoint_records_format_version_and_rejects_unknown(tmp_path, monkeypatch):
     model, cfg = tiny_model()
     path = write(tmp_path / "ckpt.safetensors", model, cfg)
     meta = checkpoint.metadata(path)
-    assert meta["llm.format_version"] == "1"
+    assert meta["llm.format_version"] == "2"
 
     real = checkpoint.metadata
 
@@ -122,8 +122,12 @@ def test_corrupt_file_raises_checkpoint_error(tmp_path):
 
 def ternary_model():
     cfg = ModelConfig(
-        vocab_size=len(TOKENIZER.itos), d_model=128, n_heads=4, n_layers=1,
-        block_size=8, dropout=0.0,
+        vocab_size=TOKENIZER.vocab_size,
+        d_model=128,
+        n_heads=4,
+        n_layers=1,
+        block_size=8,
+        dropout=0.0,
     )
     torch.manual_seed(0)
     return GPT(cfg, ternary_group=128), cfg
@@ -133,9 +137,15 @@ def test_ternary_checkpoint_round_trips(tmp_path):
     model, cfg = ternary_model()
     path = tmp_path / "ckpt.safetensors"
     checkpoint.save(
-        path, model,
-        model_config=cfg, train_config={}, tokenizer=TOKENIZER,
-        step=11, val_loss=1.5, quantized=True, ternary_group=128,
+        path,
+        model,
+        model_config=cfg,
+        train_config={},
+        tokenizer=TOKENIZER,
+        step=11,
+        val_loss=1.5,
+        quantized=True,
+        ternary_group=128,
         fingerprint="fp",
     )
     assert checkpoint.metadata(path)["llm.quantized"] == "ternary-g128"
@@ -154,12 +164,25 @@ def test_ternary_file_is_smaller_than_fp32(tmp_path):
     plain = tmp_path / "plain.safetensors"
     ternary = tmp_path / "ternary.safetensors"
     checkpoint.save(
-        plain, model, model_config=cfg, train_config={}, tokenizer=TOKENIZER,
-        step=1, val_loss=1.0, quantized=False,
+        plain,
+        model,
+        model_config=cfg,
+        train_config={},
+        tokenizer=TOKENIZER,
+        step=1,
+        val_loss=1.0,
+        quantized=False,
     )
     checkpoint.save(
-        ternary, model, model_config=cfg, train_config={}, tokenizer=TOKENIZER,
-        step=1, val_loss=1.0, quantized=True, ternary_group=128,
+        ternary,
+        model,
+        model_config=cfg,
+        train_config={},
+        tokenizer=TOKENIZER,
+        step=1,
+        val_loss=1.0,
+        quantized=True,
+        ternary_group=128,
     )
     assert ternary.stat().st_size < plain.stat().st_size / 4
 
@@ -168,8 +191,15 @@ def test_ternary_group_is_recorded_and_checked(tmp_path):
     model, cfg = ternary_model()
     path = tmp_path / "ckpt.safetensors"
     checkpoint.save(
-        path, model, model_config=cfg, train_config={}, tokenizer=TOKENIZER,
-        step=1, val_loss=1.0, quantized=True, ternary_group=64,
+        path,
+        model,
+        model_config=cfg,
+        train_config={},
+        tokenizer=TOKENIZER,
+        step=1,
+        val_loss=1.0,
+        quantized=True,
+        ternary_group=64,
     )
     assert checkpoint.metadata(path)["llm.quantized"] == "ternary-g64"
     loaded = checkpoint.load(path)
@@ -184,6 +214,26 @@ def test_fp32_checkpoint_is_not_marked_quantized(tmp_path):
     path = write(tmp_path / "plain.safetensors", model, cfg)
     assert "llm.quantized" not in checkpoint.metadata(path)
     loaded = checkpoint.load(path)
-    assert torch.allclose(
-        loaded.model.wte.weight, model.wte.weight, atol=0, rtol=0
-    )
+    assert torch.allclose(loaded.model.wte.weight, model.wte.weight, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("llm.format_version", "1"),
+        ("llm.format_version", None),
+        ("llm.mode", "instruction"),
+        ("llm.mode", None),
+    ],
+)
+def test_reject_legacy_checkpoint(tmp_path, monkeypatch, key, value):
+    model, cfg = tiny_model()
+    path = write(tmp_path / "v1.safetensors", model, cfg)
+    header = checkpoint.metadata(path)
+    if value is None:
+        del header[key]
+    else:
+        header[key] = value
+    monkeypatch.setattr(checkpoint, "metadata", lambda _: header)
+    with pytest.raises(CheckpointError):
+        checkpoint.load(path)

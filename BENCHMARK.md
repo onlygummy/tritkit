@@ -25,9 +25,13 @@ Options and defaults:
 | `--output` | `benchmarks/runs` | Model artifacts per run |
 | `--results` | `benchmarks/results` | JSON result per run |
 
-The script lives outside `src/`, so the wheel does not include it. It measures training only: `export=()` disables GGUF and ONNX export, and `resume=False` disables resume. It records wall time around `tritkit.run()` and keeps `RunResult.elapsed`, which times the training loop only. The difference between them is data preparation and startup. Process RSS (resident set size) is sampled with psutil every 50 ms in a background thread, and the minimum and maximum values go into the result.
+The script lives outside `src/`, so the wheel does not include it. It measures training only: `export=()` disables GGUF and ONNX export, and `resume=False` disables resume. It records wall time around `tritkit.pretrain()` and keeps `RunResult.elapsed`, which times the training loop only. The difference between them is data preparation, startup and held-out evaluation. Process RSS (resident set size) is sampled with psutil every 50 ms in a background thread, and the minimum and maximum values go into the result.
 
 Each run writes model artifacts to `benchmarks/runs/<timestamp>/` and a JSON result to `benchmarks/results/bench-<timestamp>.json`. Both directories are gitignored.
+
+## Historical results
+
+These measurements used an earlier instruction-training implementation. They are retained for reference and do not describe the current pretraining benchmark.
 
 ## Setup
 
@@ -39,7 +43,7 @@ Each run writes model artifacts to `benchmarks/runs/<timestamp>/` and a JSON res
 
 ### Data
 
-`data/` holds the Stanford Alpaca Parquet file (23.1 MB, CC BY-NC 4.0, gitignored). `uv run tritkit detect data` reports 52002 records: pretraining 52002, instruction 51974. The selected mode is `instruction`. The training run reports:
+`data/` holds the Stanford Alpaca Parquet file (23.1 MB, CC BY-NC 4.0, gitignored). The historical input scan reported 52002 records: pretraining 52002, instruction 51974. The selected mode was `instruction`. The training run reports:
 
 ```text
 records: usable 48573 | train 43768 | val 4805 | skipped 28 non-matching | dropped 3401 short answers (< 15 chars)

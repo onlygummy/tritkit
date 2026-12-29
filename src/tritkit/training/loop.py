@@ -36,6 +36,7 @@ class Outcome:
     val_loss: float
     params: int
     elapsed: float
+    test_loss: float | None = None
 
 
 def fit(
@@ -46,14 +47,13 @@ def fit(
     tokenizer: Tokenizer,
     train_data,
     val_data,
-    train_mask,
-    val_mask,
     checkpoint_path: Path,
     best_path: Path,
     resume_path: Path,
     fingerprint: str,
     device: str,
     mode: str | None = None,
+    test_data=None,
 ) -> Outcome:
     """Train from scratch or continue a matching run in `resume_path`."""
     started = time.perf_counter()
@@ -87,8 +87,11 @@ def fit(
             model_cfg = ckpt.model_config
             optimizer = make_optimizer(model, cfg.lr, cfg.weight_decay)
             state = resume.load(
-                resume_path, model, optimizer,
-                expect_step=ckpt.step, expect_fingerprint=fingerprint,
+                resume_path,
+                model,
+                optimizer,
+                expect_step=ckpt.step,
+                expect_fingerprint=fingerprint,
             )
             if state is None:
                 print(
@@ -122,7 +125,7 @@ def fit(
 
     # The weights are ternary from the first step, so the loss curve is the
     # curve of the model that will be shipped, not of a float one.
-    quantize.set_qat(cfg.quantize)
+    quantize.set_qat(True)
     rng = np.random.default_rng(cfg.seed)
     # Separate stream: evaluation draws batches too, and mixing that into the
     # training generator would make the training data order depend on how
@@ -149,7 +152,7 @@ def fit(
     last_val = float("nan")
     if resumed is None:
         val_loss = engine.evaluate(
-            model, val_data, model_cfg, cfg, plan, device, eval_rng, val_mask
+            model, val_data, model_cfg, cfg, plan, device, eval_rng
         )
         last_val = val_loss
         reporting.log_eval(0, float("nan"), val_loss, cfg.max_steps)
@@ -171,15 +174,25 @@ def fit(
                 )
 
                 lr = lr_at(
-                    current_step, cfg.lr, cfg.warmup_steps,
-                    cfg.max_steps, cfg.min_lr_ratio,
+                    current_step,
+                    cfg.lr,
+                    cfg.warmup_steps,
+                    cfg.max_steps,
+                    cfg.min_lr_ratio,
                 )
                 for group in optimizer.param_groups:
                     group["lr"] = lr
 
                 train_loss, plan = engine.train_step(
-                    model, optimizer, train_data, model_cfg, cfg, plan, device,
-                    rng, train_mask, progress=progress,
+                    model,
+                    optimizer,
+                    train_data,
+                    model_cfg,
+                    cfg,
+                    plan,
+                    device,
+                    rng,
+                    progress=progress,
                 )
                 last_train_loss = train_loss
                 progress.update(current_step, train_loss, lr)
@@ -188,59 +201,117 @@ def fit(
 
                 if current_step % cfg.eval_interval == 0:
                     val_loss = engine.evaluate(
-                        model, val_data, model_cfg, cfg, plan, device,
-                        eval_rng, val_mask,
+                        model,
+                        val_data,
+                        model_cfg,
+                        cfg,
+                        plan,
+                        device,
+                        eval_rng,
                     )
                     last_val = val_loss
                     is_best = best.offer(current_step, val_loss)
                     reporting.log_eval(
-                        current_step, train_loss, val_loss,
-                        cfg.max_steps, progress, best=is_best,
+                        current_step,
+                        train_loss,
+                        val_loss,
+                        cfg.max_steps,
+                        progress,
+                        best=is_best,
                     )
                     if is_best:
                         artifacts.save(
-                            model, model_cfg, tokenizer, cfg, current_step,
-                            val_loss, best_path, fingerprint, mode=mode,
+                            model,
+                            model_cfg,
+                            tokenizer,
+                            cfg,
+                            current_step,
+                            val_loss,
+                            best_path,
+                            fingerprint,
+                            mode=mode,
                             progress=progress,
                         )
-                    if current_step % cfg.checkpoint_interval == 0 \
-                            and current_step != cfg.max_steps:
+                    if (
+                        current_step % cfg.checkpoint_interval == 0
+                        and current_step != cfg.max_steps
+                    ):
                         artifacts.save(
-                            model, model_cfg, tokenizer, cfg, current_step,
-                            val_loss, checkpoint_path, fingerprint, mode=mode,
+                            model,
+                            model_cfg,
+                            tokenizer,
+                            cfg,
+                            current_step,
+                            val_loss,
+                            checkpoint_path,
+                            fingerprint,
+                            mode=mode,
                             progress=progress,
                         )
                         artifacts.save_resume(
-                            model, optimizer, rng, eval_rng, current_step,
-                            resume_path, fingerprint,
+                            model,
+                            optimizer,
+                            rng,
+                            eval_rng,
+                            current_step,
+                            resume_path,
+                            fingerprint,
                         )
 
             if cfg.max_steps % cfg.eval_interval:
                 val_loss = engine.evaluate(
-                    model, val_data, model_cfg, cfg, plan, device, eval_rng,
-                    val_mask,
+                    model,
+                    val_data,
+                    model_cfg,
+                    cfg,
+                    plan,
+                    device,
+                    eval_rng,
                 )
                 last_val = val_loss
                 is_best = best.offer(cfg.max_steps, val_loss)
                 reporting.log_eval(
-                    cfg.max_steps, last_train_loss, val_loss,
-                    cfg.max_steps, progress, best=is_best,
+                    cfg.max_steps,
+                    last_train_loss,
+                    val_loss,
+                    cfg.max_steps,
+                    progress,
+                    best=is_best,
                 )
                 if is_best:
                     artifacts.save(
-                        model, model_cfg, tokenizer, cfg, cfg.max_steps,
-                        val_loss, best_path, fingerprint, mode=mode,
+                        model,
+                        model_cfg,
+                        tokenizer,
+                        cfg,
+                        cfg.max_steps,
+                        val_loss,
+                        best_path,
+                        fingerprint,
+                        mode=mode,
                         progress=progress,
                     )
     except KeyboardInterrupt:
         val_loss = _fallback_val(last_val, resumed, checkpoint_path)
         artifacts.save(
-            model, model_cfg, tokenizer, cfg, current_step, val_loss,
-            checkpoint_path, fingerprint, mode=mode,
+            model,
+            model_cfg,
+            tokenizer,
+            cfg,
+            current_step,
+            val_loss,
+            checkpoint_path,
+            fingerprint,
+            mode=mode,
         )
         artifacts.save_resume(
-            model, optimizer, rng, eval_rng, current_step,
-            resume_path, fingerprint,
+            model,
+            optimizer,
+            rng,
+            eval_rng,
+            current_step,
+            resume_path,
+            fingerprint,
         )
         print(
             f"interrupted at step {current_step}/{cfg.max_steps} - checkpoint "
@@ -251,45 +322,81 @@ def fit(
     except engine.MemoryExhausted as error:
         val_loss = _fallback_val(last_val, resumed, checkpoint_path)
         artifacts.save(
-            model, model_cfg, tokenizer, cfg, current_step, val_loss,
-            checkpoint_path, fingerprint, mode=mode,
+            model,
+            model_cfg,
+            tokenizer,
+            cfg,
+            current_step,
+            val_loss,
+            checkpoint_path,
+            fingerprint,
+            mode=mode,
         )
         artifacts.save_resume(
-            model, optimizer, rng, eval_rng, current_step,
-            resume_path, fingerprint,
+            model,
+            optimizer,
+            rng,
+            eval_rng,
+            current_step,
+            resume_path,
+            fingerprint,
         )
         raise OutOfMemoryError(
             f"{error} Step {current_step}/{cfg.max_steps}: checkpoint and "
             "resume state are saved; close other programs and call "
-            "tritkit.run() again to resume."
+            "tritkit.pretrain() again to resume."
         ) from None
 
     elapsed = time.perf_counter() - started
     final_step = cfg.max_steps
     final_val = _fallback_val(last_val, resumed, checkpoint_path)
     artifacts.save(
-        model, model_cfg, tokenizer, cfg, final_step, final_val,
-        checkpoint_path, fingerprint, mode=mode,
+        model,
+        model_cfg,
+        tokenizer,
+        cfg,
+        final_step,
+        final_val,
+        checkpoint_path,
+        fingerprint,
+        mode=mode,
     )
     resume.discard(resume_path)
     artifacts.promote_best(
-        best, best_path, checkpoint_path, final_step,
+        best,
+        best_path,
+        checkpoint_path,
+        final_step,
     )
 
     print(
         f"done {format_duration(elapsed)} | val {final_val:.4f} | "
         f"checkpoint {checkpoint_path.name}"
     )
+    test_loss = None
+    if test_data is not None:
+        test_loss = engine.evaluate(
+            model,
+            test_data,
+            model_cfg,
+            cfg,
+            plan,
+            device,
+            np.random.default_rng(cfg.seed + 2),
+        )
+        print(f"test loss {test_loss:.4f}")
     return Outcome(
         step=final_step,
         val_loss=final_val,
         params=model.num_params(),
         elapsed=elapsed,
+        test_loss=test_loss,
     )
 
 
-def _can_resume(cfg: TrainConfig, checkpoint_path: Path, resume_path: Path,
-                fingerprint: str) -> bool:
+def _can_resume(
+    cfg: TrainConfig, checkpoint_path: Path, resume_path: Path, fingerprint: str
+) -> bool:
     if not cfg.resume:
         return False
     meta = resume.info(resume_path)

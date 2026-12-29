@@ -3,9 +3,10 @@
 import hashlib
 import json
 import re
+import sqlite3
 import tempfile
 import unicodedata
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass
 from itertools import chain
 from pathlib import Path
@@ -13,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from ..errors import DataError
-from .records import find_files
+from .records import SUFFIXES, find_files
 from .tokenizer import END, BPETokenizer
 
 SHARD_TOKENS = 16_777_216
@@ -27,6 +28,7 @@ class DatasetConfig:
     text_field: str | None = None
     revision: str | None = None
     thai: bool = False
+    corpus_tokens: int | None = None
 
 
 def digest(path):
@@ -46,6 +48,9 @@ def local_rows(files):
             with path.open(encoding="utf-8") as f:
                 for number, line in enumerate(f, 1):
                     if line.strip():
+                        if path.suffix.lower() == ".txt":
+                            yield {"text": line}
+                            continue
                         try:
                             yield json.loads(line)
                         except ValueError as exc:
@@ -62,7 +67,14 @@ def remote_rows(cfg, revision, seed, cache):
 
 
 def documents(rows, cfg):
-    seen = set()
+    # An empty SQLite filename creates a private temporary database.
+    with closing(sqlite3.connect("")) as seen:
+        seen.execute("PRAGMA cache_size=-4096")
+        seen.execute("CREATE TABLE docs (hash BLOB PRIMARY KEY) WITHOUT ROWID")
+        yield from _unique(rows, cfg, seen)
+
+
+def _unique(rows, cfg, seen):
     for row in rows:
         if not isinstance(row, dict):
             raise DataError("Expected a document object")
@@ -86,22 +98,27 @@ def documents(rows, cfg):
             continue
         key = re.sub(r"\s+", " ", text.casefold())
         h = hashlib.sha256(key.encode()).digest()
-        if h in seen:
+        if not seen.execute("INSERT OR IGNORE INTO docs VALUES (?)", (h,)).rowcount:
             continue
-        seen.add(h)
         bucket = int.from_bytes(h[:4], "big") % 100
         yield PARTS[min(bucket, 2)], text
 
 
+def prefix_size(target):
+    return min(50_000_000, max(1_000_000, target))
+
+
 def build(folder, docs, vocab, target, minimum):
+    exhausted = False
     prefix = []
     size = 0
     for part, text in docs:
         prefix.append((part, text))
         if part == "train":
             size += len(text.encode())
-        if size >= min(50_000_000, max(1_000_000, target)):
+        if size >= prefix_size(target):
             break
+    read_all = size < prefix_size(target)
     if not size:
         raise DataError("No training text found. Check text_field and corpus size.")
     tok = BPETokenizer.train((s for p, s in prefix if p == "train"), vocab)
@@ -127,12 +144,17 @@ def build(folder, docs, vocab, target, minimum):
                 values = values[n:]
             records[part] += 1
             if counts["train"] >= target and min(counts.values()) >= minimum:
+                read_all = False
                 break
+        else:
+            exhausted = True
     if min(counts.values()) < minimum:
         raise DataError(
             f"Need at least {minimum} tokens per split, got {counts}. Supply more distinct documents."
         )
     return {
+        "exhausted": exhausted,
+        "full_prefix": read_all,
         "tokens": counts,
         "records": records,
         "sha256": {f.name: digest(f) for f in folder.iterdir()},
@@ -140,12 +162,16 @@ def build(folder, docs, vocab, target, minimum):
 
 
 def prepare(cfg, root, vocab, target, block, seed):
+    if cfg.corpus_tokens is not None:
+        target = cfg.corpus_tokens
+    if type(target) is not int or target < 1:
+        raise DataError("corpus_tokens must be a positive integer")
     source = Path(cfg.source)
     local = (
         isinstance(cfg.source, Path)
         or source.exists()
         or str(cfg.source).startswith((".", "/"))
-        or source.suffix.lower() in (".jsonl", ".parquet")
+        or source.suffix.lower() in SUFFIXES
     )
     if local:
         files = find_files(source)
@@ -159,18 +185,29 @@ def prepare(cfg, root, vocab, target, block, seed):
             revision = HfApi().dataset_info(str(cfg.source), revision=revision).sha
         rows = remote_rows(cfg, revision, seed, str(root / "huggingface"))
     spec = dict(
-        version=2,
+        version=4,
         dataset=asdict(cfg),
         revision=revision,
         vocab=vocab,
-        target=target,
         block=block,
         seed=seed,
     )
     key = hashlib.sha256(
         json.dumps(spec, sort_keys=True, default=str).encode()
     ).hexdigest()
-    folder = root / key
+    base = root / key
+    folder = base / str(target)
+    if not folder.exists() and base.is_dir():
+        for previous in sorted(base.iterdir()):
+            if not previous.name.isdecimal() or int(previous.name) >= target:
+                continue
+            prior = json.loads((previous / "manifest.json").read_text())
+            if prior["full_prefix"] or (
+                prefix_size(int(previous.name)) == prefix_size(target)
+                and (prior["exhausted"] or prior["tokens"]["train"] >= target)
+            ):
+                folder = previous
+                break
     manifest = folder / "manifest.json"
     if manifest.exists():
         info = json.loads(manifest.read_text())
@@ -184,11 +221,13 @@ def prepare(cfg, root, vocab, target, block, seed):
             if not path.is_file() or digest(path) != info["sha256"][name]:
                 raise DataError(f"Corrupt cache. Remove {folder} and retry.")
     else:
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
             stage = Path(tmp)
-            info = build(stage, documents(rows, cfg), vocab, target, block + 2)
+            with closing(documents(rows, cfg)) as docs:
+                info = build(stage, docs, vocab, target, block + 2)
             info["spec"] = spec
+            info["corpus_target"] = target
             (stage / "manifest.json").write_text(
                 json.dumps(info, default=str, indent=2)
             )

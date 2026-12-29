@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 from .. import __version__
-from .commands import generate_command, pretrain_command
+from .commands import estimate_command, generate_command, pretrain_command
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,13 +21,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    train = subparsers.add_parser("pretrain", help="pretrain on raw text")
+    train = subparsers.add_parser(
+        "pretrain", allow_abbrev=False, help="pretrain on raw text"
+    )
     train.add_argument("--dataset", required=True, help="Hub dataset ID or local path")
     train.add_argument("--tokens", default=100_000, type=token_count)
     train.add_argument("--text-field")
     train.add_argument("--output", type=Path, default=Path("runs"))
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
+    train.add_argument("--thai", action="store_true")
+    train.add_argument("--corpus-tokens", type=token_count)
+    train.add_argument("--cache-dir", type=Path, default=Path(".cache/tritkit"))
+    train.add_argument(
+        "--export", choices=["gguf", "ternary", "onnx", "none"], default="ternary"
+    )
+    plan = subparsers.add_parser(
+        "estimate", allow_abbrev=False, help="estimate model size"
+    )
+    plan.set_defaults(handler=estimate_command)
+    for cmd in (train, plan):
+        group = cmd.add_mutually_exclusive_group()
+        group.add_argument("--model")
+        group.add_argument("--parameters")
     train.set_defaults(handler=pretrain_command)
 
     generate_parser = subparsers.add_parser(

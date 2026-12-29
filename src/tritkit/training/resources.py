@@ -61,6 +61,7 @@ class GpuProbe:
     name: str | None = None
     total_gb: float | None = None
     free_gb: float | None = None
+    bf16: bool = False
 
 
 def probe_cpu() -> CpuProbe:
@@ -97,6 +98,7 @@ def probe_gpu() -> GpuProbe:
         return GpuProbe(
             available=True,
             name=torch.cuda.get_device_name(0),
+            bf16=torch.cuda.is_bf16_supported(including_emulation=False),
             total_gb=total / 1e9,
             free_gb=free / 1e9,
         )
@@ -139,7 +141,7 @@ def _choose_device(gpu: GpuProbe | None) -> tuple[str, str]:
         return "cpu", "fp32"
     if gpu.free_gb is not None and gpu.free_gb < VRAM_HEADROOM_GB:
         return "cpu", "fp32"
-    return "cuda", "bf16"
+    return "cuda", "bf16" if gpu.bf16 else "fp32"
 
 
 def plan_for(

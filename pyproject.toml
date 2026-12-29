@@ -1,24 +1,27 @@
 [project]
 name = "tritkit"
 version = "0.0.1"
-description = "Train small ternary language models on CPU from your own data"
+description = "Pretrain ternary language models on CPU or CUDA from streamed documents"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 authors = [
     { name = "onlygummy", email = "286172027+onlygummy@users.noreply.github.com" }
 ]
 dependencies = [
-    "datasets>=5.2,<6",
-    "gguf>=0.10",
+    "datasets>=4,<6",
+    "gguf>=0.17",
     "numpy>=2.2",
     "psutil>=6.1",
-    "pyarrow>=26.0.1",
-    "safetensors>=0.8.0",
-    "tokenizers>=0.23.3,<1",
-    "torch>=2.9",
+    "pyarrow>=20",
+    "safetensors>=0.6",
+    "tokenizers>=0.22,<1",
+    "torch>=2.8",
 ]
+
+[project.urls]
+Repository = "https://github.com/onlygummy/tritkit"
 
 [project.optional-dependencies]
 export = [
@@ -47,7 +50,7 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py312"
 line-length = 88
 
 [tool.ruff.lint]
