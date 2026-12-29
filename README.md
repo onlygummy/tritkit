@@ -4,7 +4,7 @@ TritKit pretrains small ternary language models from scratch through a Python
 API. Train from a local corpus or a Hugging Face dataset, then open the exported
 TQ1_0 GGUF in llama.cpp.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.3/colab/pretraining.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/corpus-derived-training/colab/pretraining.ipynb)
 
 ## Quickstart
 
@@ -17,17 +17,17 @@ pip install tritkit==0.0.3
 ```python
 from tritkit import pretrain
 
-run = pretrain(
-    "aisingapore/WangchanLION-Curated",
-    tokens=1_000_000,
-)
+run = pretrain("aisingapore/WangchanLION-Curated")
 print(run.gguf_path)
 ```
 
 This example streams Thai text and trains the default `nano` model. Review the
 dataset terms before using it. TritKit selects CUDA when available and uses CPU
-otherwise. The notebook includes **Run Ask** for trying the exported GGUF
-locally in the session and a separate **Download GGUF** cell at the bottom.
+otherwise.
+
+For a short test, open the Colab notebook or run `uv run python example/pretrain.py`
+from a checkout. Both use the small synthetic Thai file in `example/smoke-corpus.txt`.
+The notebook includes **Run Ask** and a separate **Download GGUF** cell.
 
 ## Bring your own data
 
@@ -35,8 +35,8 @@ Pass a Hugging Face dataset ID, a supported file, or a directory containing
 supported files.
 
 ```python
-run = pretrain("./documents.txt", tokens=1_000_000)
-run = pretrain("./data", tokens=1_000_000)
+run = pretrain("./documents.txt")
+run = pretrain("./data")
 ```
 
 A directory can mix TXT, JSONL and Parquet files. Files are read directly from
@@ -49,24 +49,24 @@ from tritkit import DatasetConfig, pretrain
 
 run = pretrain(
     DatasetConfig("org/my-dataset", split="train", text_field="body"),
-    tokens=1_000_000,
 )
 ```
 
 ## Control training
 
-`tokens` is the training budget, including repeated samples. One optimizer
-update processes `effective_batch * block_size` tokens. With `nano` and the
-default effective batch of 32, a budget of 1,000,000 rounds up to 123 updates
-and 1,007,616 processed tokens.
+TritKit counts the train corpus tokens after tokenization and rounds up to
+a whole number of optimizer updates. Each update processes
+`effective_batch * block_size` tokens. Since the trainer samples random
+windows, some tokens may repeat. The final summary reports corpus tokens
+and processed training tokens separately. In Python, read
+`run.train_tokens` and `run.processed_tokens`.
 
 Corpus preparation independently targets 1,000,000 train tokens by default.
 It normalizes and deduplicates documents, assigns train, validation and test
 splits, and fits the tokenizer on training text. Preparation may stop below
 the target when the source runs out or read further to fill the held-out
-splits. Change the target with `DatasetConfig(corpus_tokens=...)`. To compare
-training budgets with the same corpus, keep preprocessing, vocabulary, seed and
-context fixed and pin the Hugging Face revision. Prepared token shards are
+splits. Change the corpus target with `DatasetConfig(corpus_tokens=...)`.
+Pin the Hugging Face revision to prepare the same data across runs. Prepared token shards are
 cached under `.cache/tritkit/` by default.
 
 Use `estimate()` to compare models before training.
@@ -103,10 +103,9 @@ checkpoint with `tritkit.generate(run.checkpoint, "ประเทศไทย�
 
 Each call without an explicit `output` creates a fresh directory under
 `runs/`. For a run you want to resume, pass a stable `output` path and reuse
-the same data, training settings and token budget. On Colab, use a mounted
+the same data and training settings. On Colab, use a mounted
 Google Drive path for `output` and `cache_dir` to persist files across
-sessions. A new run is required when migrating checkpoints from 0.0.2 or
-changing the training budget.
+sessions. A new run is required when migrating checkpoints from 0.0.2 or changing training settings.
 
 ## Development
 
