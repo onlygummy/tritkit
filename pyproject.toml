@@ -16,7 +16,7 @@ dependencies = [
     "psutil>=6.1",
     "pyarrow>=20",
     "safetensors>=0.6",
-    "tokenizers>=0.22,<1",
+    "tokenizers>=0.22,<2",
     "torch>=2.8",
 ]
 
