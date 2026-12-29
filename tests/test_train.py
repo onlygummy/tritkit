@@ -177,18 +177,27 @@ def test_memory_stop_does_not_save_partial_update(tmp_path, monkeypatch):
     assert not args["resume_path"].exists()
 
 
-def test_train_step_shrinks_micro_batch_on_out_of_memory(tmp_path, monkeypatch):
-    cfg = train_cfg(max_steps=1, eval_interval=5)
+@pytest.mark.parametrize(
+    ("effective", "micro", "expected"),
+    [(2, 2, 1), (24, 3, 1), (30, 5, 2)],
+)
+def test_train_step_shrinks_micro_batch_on_out_of_memory(
+    monkeypatch, effective, micro, expected
+):
+    cfg = train_cfg(
+        max_steps=2, eval_interval=5, effective_batch=effective, batch_size=micro
+    )
     model = GPT(MODEL_CFG, ternary_group=cfg.ternary_group)
     optimizer = make_optimizer(model, cfg.lr, cfg.weight_decay)
     plan = plan_for(cfg)
     data = token_data()
     original = engine.attempt
-    seen: list[int] = []
+    seen = []
+    rng = np.random.default_rng(0)
 
     def flaky(model, optimizer, data, model_cfg, cfg, plan, device, starts):
-        seen.append(plan.batch_size)
-        if plan.batch_size > 1:
+        seen.append((plan.batch_size, plan.grad_accum, starts.copy()))
+        if len(seen) == 1:
             raise RuntimeError("not enough memory")
         return original(model, optimizer, data, model_cfg, cfg, plan, device, starts)
 
@@ -196,19 +205,21 @@ def test_train_step_shrinks_micro_batch_on_out_of_memory(tmp_path, monkeypatch):
     monkeypatch.setattr(resources, "machine_is_full", lambda: False)
     quantize.set_qat(True)
     loss_value, changed = engine.train_step(
-        model,
-        optimizer,
-        data,
-        MODEL_CFG,
-        cfg,
-        plan,
-        "cpu",
-        np.random.default_rng(0),
+        model, optimizer, data, MODEL_CFG, cfg, plan, "cpu", rng
+    )
+    next_loss, unchanged = engine.train_step(
+        model, optimizer, data, MODEL_CFG, cfg, changed, "cpu", rng
     )
 
-    assert seen == [2, 1]
-    assert (changed.batch_size, changed.grad_accum) == (1, 2)
-    assert math.isfinite(loss_value)
+    assert [(batch, accum) for batch, accum, _ in seen] == [
+        (micro, effective // micro),
+        (expected, effective // expected),
+        (expected, effective // expected),
+    ]
+    assert [len(starts) for _, _, starts in seen] == [effective] * 3
+    np.testing.assert_array_equal(seen[0][2], seen[1][2])
+    assert changed == unchanged
+    assert math.isfinite(loss_value) and math.isfinite(next_loss)
 
 
 def test_chunked_loss_matches_the_whole_batch_loss():

@@ -43,6 +43,52 @@ def test_pretrain_local(tmp_path, kind):
     assert (result.cache_dir / "test.bin").stat().st_size == 2 * result.test_tokens
 
 
+def test_processed_tokens_match_training_windows_after_ram_shrink(
+    tmp_path, monkeypatch, capsys
+):
+    from tritkit.training import engine, resources
+
+    path = tmp_path / "docs.txt"
+    path.write_text("\n".join(row["text"] for row in rows()[:100]), encoding="utf-8")
+    monkeypatch.setattr(resources, "probe_cpu", lambda: resources.CpuProbe(1, 1, 4, 2))
+    monkeypatch.setattr(
+        resources, "probe_gpu", lambda: resources.GpuProbe(available=False)
+    )
+    monkeypatch.setattr(resources, "available_ram_gb", lambda: 0.5)
+    monkeypatch.setattr(resources, "process_rss_gb", lambda: 1.0)
+
+    original = engine.draw_starts
+    sampled = []
+
+    def observe(data, block_size, count, rng):
+        starts = original(data, block_size, count, rng)
+        sampled.append(len(starts) * block_size)
+        return starts
+
+    monkeypatch.setattr(engine, "draw_starts", observe)
+    result = pretrain(
+        path,
+        tokens=384,
+        output=tmp_path / "out",
+        cache_dir=tmp_path / "cache",
+        model=ModelConfig(
+            d_model=16, n_heads=2, n_layers=1, block_size=8, vocab_size=300
+        ),
+        train=TrainConfig(
+            effective_batch=24,
+            batch_size=3,
+            ternary_group=16,
+            eval_batches=1,
+            eval_interval=1,
+        ),
+        export=(),
+    )
+    assert result.step == 2
+    assert sampled == [192, 192]
+    assert result.processed_tokens == sum(sampled) == 384
+    assert "processed during training 384" in capsys.readouterr().out
+
+
 def test_stream_and_cache(tmp_path, monkeypatch):
     import datasets
 

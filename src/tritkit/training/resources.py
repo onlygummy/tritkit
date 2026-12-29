@@ -272,8 +272,22 @@ def need_free_gb(peak_gb: float | None) -> float:
     return max(RAM_MIN_FREE_GB, peak_gb * RAM_MARGIN)
 
 
+def shrink_micro_batch(plan: Plan) -> Plan | None:
+    """Reduce the micro batch to at most half while preserving its product."""
+    if plan.batch_size <= 1:
+        return None
+
+    effective_batch = plan.batch_size * plan.grad_accum
+    micro = plan.batch_size // 2
+    # The new micro batch must divide the original effective batch exactly.
+    # One always divides it, even when the previous micro batch was odd.
+    while effective_batch % micro:
+        micro -= 1
+    return replace(plan, batch_size=micro, grad_accum=effective_batch // micro)
+
+
 def throttle_if_low_ram(plan: Plan, peak_gb: float | None = None) -> Plan | None:
-    """Halve the micro batch when RAM gets close to the page file.
+    """Shrink the micro batch when RAM gets close to the page file.
 
     The product batch_size * grad_accum is preserved, so the optimiser still
     sees the same effective batch. Returns the adjusted plan, or None when
@@ -290,8 +304,4 @@ def throttle_if_low_ram(plan: Plan, peak_gb: float | None = None) -> Plan | None
     if available is None or available >= need_free_gb(peak_gb):
         return None
 
-    return replace(
-        plan,
-        batch_size=plan.batch_size // 2,
-        grad_accum=plan.grad_accum * 2,
-    )
+    return shrink_micro_batch(plan)

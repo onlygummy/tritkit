@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gc
 import time
-from dataclasses import replace
 
 import torch
 
@@ -99,14 +98,10 @@ def train_step(
                 gc.collect()
                 continue
 
-            if plan.batch_size == 1:
+            smaller = resources.shrink_micro_batch(plan)
+            if smaller is None:
                 raise MemoryExhausted(give_up_message(plan)) from None
 
-            smaller = replace(
-                plan,
-                batch_size=plan.batch_size // 2,
-                grad_accum=plan.grad_accum * 2,
-            )
             emit(
                 progress,
                 f"out of memory - micro batch {plan.batch_size} -> "
