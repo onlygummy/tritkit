@@ -12,3 +12,7 @@ build/
 /benchmarks/results/
 
 /.cache/
+
+# Documentation build and isolated environment
+/.venv-docs/
+/site/

@@ -51,6 +51,15 @@ class Generator:
     call treats its prompt as a fresh request; earlier prompts are not kept as
     context. The optional key/value cache (enabled by default) accelerates
     decoding before the context starts sliding.
+
+    Args:
+        checkpoint: Path to a serialized pretraining checkpoint.
+        max_new_tokens: Maximum tokens to generate per prompt.
+        temperature: Zero for greedy decoding; positive values sample.
+        top_k: Restrict sampling to this many candidates, or None.
+        seed: Optional seed for reproducible sampling.
+        device: Torch device string, CPU by default.
+        use_cache: Enable exact key/value caching before the context slides.
     """
 
     def __init__(
@@ -156,6 +165,19 @@ def generate(
     loaded once. Set ``use_cache=False`` to disable the key/value cache
     and recompute each context window. Overflow always recomputes the window
     with positions starting from zero, matching uncached context semantics.
+
+    Args:
+        checkpoint: Path to a serialized pretraining checkpoint.
+        prompt: Text to continue.
+        max_new_tokens: Maximum number of generated tokens.
+        temperature: Zero for greedy decoding; positive values sample.
+        top_k: Limit sampling candidates, or None.
+        seed: Optional seed for reproducible sampling.
+        device: Torch device string, CPU by default.
+        use_cache: Enable key/value caching.
+
+    Returns:
+        Decoded continuation without the original prompt.
     """
     _validate_prompt(prompt)
     return Generator(

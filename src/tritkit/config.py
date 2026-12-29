@@ -39,6 +39,14 @@ class ModelConfig:
     `vocab_size` is the target passed to the BPE trainer. The tokenizer that
     results may have a slightly different size on a small corpus, and the
     model is built from that actual tokenizer size.
+
+    Attributes:
+        d_model: Transformer hidden width.
+        n_heads: Number of attention heads.
+        n_layers: Number of transformer blocks.
+        block_size: Maximum context length in tokens.
+        dropout: Training dropout probability.
+        vocab_size: Target byte-BPE vocabulary size.
     """
 
     d_model: int = 256
@@ -77,6 +85,16 @@ class QualityConfig:
 
     Small/short runs deliberately keep their fixed schedule. The training token
     budget is an upper bound when early stopping is enabled and eligible.
+
+    Attributes:
+        enabled: Enable adaptive evaluation and LR policy.
+        min_steps: Minimum scheduled updates and step threshold for decisions.
+        min_eval_windows: Minimum number of fixed validation windows evaluated.
+        patience: Number of eligible plateau evaluations per LR reduction.
+        min_delta: Required meaningful improvement in validation loss.
+        lr_factor: Multiplier applied to the learning-rate schedule.
+        max_lr_reductions: Maximum plateau-triggered reductions.
+        early_stopping: Stop on a further plateau after the reduction limit.
     """
 
     enabled: bool = True
@@ -114,6 +132,26 @@ class TrainConfig:
     `effective_batch` is the invariant. `batch_size` is the micro batch the
     machine can hold; the RAM guard may shrink it and increase accumulation
     without changing their product, so loss curves stay comparable across machines.
+
+    Attributes:
+        effective_batch: Number of context windows per optimizer update.
+        batch_size: Requested runtime microbatch (must divide effective_batch).
+        lr: Initial learning rate.
+        min_lr_ratio: Minimum ratio for the regular LR schedule.
+        warmup_steps: Maximum warmup updates.
+        max_steps: Update limit, derived from tokens by pretrain().
+        weight_decay: Optimizer weight decay.
+        grad_clip: Gradient norm limit.
+        eval_interval: Upper bound on evaluation interval in updates.
+        eval_batches: Maximum effective batches of fixed evaluation windows.
+        checkpoint_interval: Save recovery state every this many updates.
+        seed: Seed for training and sampling.
+        sampling: Shuffled nonoverlapping epoch windows or random replacement.
+        quality: Validation-driven adaptive quality settings.
+        ce_chunk: Cross-entropy token slice size; zero scores the full batch.
+        resume: Recover a matching interrupted run when possible.
+        progress: Show an animated training progress line on terminals.
+        ternary_group: Power-of-two scale group; standard GGUF requires 256.
     """
 
     effective_batch: int = 32

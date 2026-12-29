@@ -21,7 +21,32 @@ DEFAULT_CORPUS_TOKENS = 1_000_000
 
 @dataclass(frozen=True)
 class RunResult:
-    """What one finished call to `pretrain()` produced."""
+    """What one finished call to `pretrain()` produced.
+
+    Attributes:
+        mode: Training mode.
+        output: Run directory.
+        checkpoint: Serialized selected checkpoint.
+        exports: Export paths keyed by format.
+        step: Successfully completed optimizer updates.
+        val_loss: Validation loss on the serialized selected checkpoint.
+        params: Actual parameter count using the fitted vocabulary.
+        train_records: Accepted training documents.
+        val_records: Accepted validation documents.
+        train_tokens: Prepared training tokens.
+        processed_tokens: Actual tokens processed during completed updates.
+        val_tokens: Prepared validation tokens.
+        elapsed: Training elapsed seconds.
+        test_loss: Held-out test loss on the selected checkpoint.
+        test_tokens: Prepared test tokens.
+        cache_dir: Prepared corpus directory.
+        best_step: Update selected during training.
+        best_val_loss: Validation loss used for selection during training.
+        final_val_loss: Validation loss at the final update.
+        stop_reason: Why training finished.
+        quality_report_path: Path to the JSON quality report.
+        planned_steps: Scheduled optimizer updates before adaptive stopping.
+    """
 
     mode: str
     output: Path
@@ -73,7 +98,28 @@ def pretrain(
     cache_dir: str | Path = ".cache/tritkit",
     export: tuple[str, ...] = ("ternary",),
 ) -> RunResult:
-    """Pretrain on a local corpus or Hub ID and export a ternary GGUF."""
+    """Pretrain on a local corpus or Hub ID and export a ternary GGUF.
+
+    Args:
+        dataset: Local path, Hub dataset ID, or explicit dataset settings.
+        tokens: Processed train-token budget, rounded up to a whole update.
+            None uses the prepared train-corpus size; early stopping can
+            finish below the rounded budget.
+        parameters: Parameter budget (e.g. "10M"), exclusive with model.
+        model: Preset name or custom model shape; defaults to nano.
+        train: Explicit training settings, or None for automatic planning.
+        output: Stable run directory for resume; None creates a fresh run.
+        cache_dir: Root for prepared corpus caches.
+        export: Output formats. Use an empty tuple for checkpoint only.
+
+    Returns:
+        The selected checkpoint, metrics, paths and completed update counts.
+
+    Raises:
+        ConfigError: Incompatible settings or export shape.
+        DataError: Input preparation fails.
+        OutOfMemoryError: Memory recovery cannot continue training.
+    """
 
     if tokens is not None and (type(tokens) is not int or tokens < 1):
         raise ConfigError("tokens must be a positive integer")
