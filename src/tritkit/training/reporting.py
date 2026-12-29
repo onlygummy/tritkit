@@ -89,8 +89,7 @@ def startup_lines(
     ]
     if resumed_step is not None:
         lines.append(
-            f"resumed at step {resumed_step}/{cfg.max_steps} from "
-            f"{checkpoint_name} (resume=False starts over)"
+            f"resumed at step {resumed_step}/{cfg.max_steps} from {checkpoint_name}"
         )
     return lines
 

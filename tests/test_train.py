@@ -2,11 +2,12 @@ import math
 from dataclasses import replace
 
 import numpy as np
+import pytest
 import torch
 
 from tritkit.config import ModelConfig, TrainConfig
 from tritkit.data.tokenizer import BPETokenizer
-from tritkit.errors import OutOfMemoryError
+from tritkit.errors import CheckpointError, OutOfMemoryError
 from tritkit.model import GPT, quantize
 from tritkit.training import engine, loop, loss, resources, resume
 from tritkit.training.checkpoint import metadata as checkpoint_metadata
@@ -108,15 +109,14 @@ def test_interrupted_run_resumes_automatically(tmp_path, monkeypatch, capsys):
     assert args["checkpoint_path"].exists()
     assert args["resume_path"].exists()
     info = resume.info(args["resume_path"])
-    assert info is not None and info.step == 2 and info.fingerprint == "fp"
+    assert info is not None and info.step == 1 and info.fingerprint == "fp"
 
     monkeypatch.setattr(engine, "train_step", original)
     capsys.readouterr()
     loop.fit(**args)
 
     out = capsys.readouterr().out
-    assert "resumed at step 2" in out
-    assert "resume=False starts over" in out
+    assert "resumed at step 1" in out
     assert not args["resume_path"].exists()
 
 
@@ -127,8 +127,14 @@ def test_changed_settings_are_named_before_starting_fresh(
     args = fit_args(tmp_path, cfg)
     original = engine.train_step
 
+    calls = 0
+
     def interrupt(*a, **kwargs):
-        raise KeyboardInterrupt
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return original(*a, **kwargs)
 
     monkeypatch.setattr(engine, "train_step", interrupt)
     try:
@@ -144,16 +150,13 @@ def test_changed_settings_are_named_before_starting_fresh(
     new_args["fingerprint"] = "other"
     capsys.readouterr()
 
-    outcome = loop.fit(**new_args)
-    captured = capsys.readouterr()
-    assert "cannot resume" in captured.err
-    assert "max_steps 2 -> 3" in captured.err
-    assert "learning-rate schedule depends on max_steps" in captured.err
-    assert "resumed at step" not in captured.out
-    assert outcome.step == 3
+    state_before = args["resume_path"].read_bytes()
+    with pytest.raises(CheckpointError, match="max_steps 2 -> 3"):
+        loop.fit(**new_args)
+    assert args["resume_path"].read_bytes() == state_before
 
 
-def test_memory_stop_saves_state_and_raises_out_of_memory(tmp_path, monkeypatch):
+def test_memory_stop_does_not_save_partial_update(tmp_path, monkeypatch):
     args = fit_args(tmp_path, train_cfg(max_steps=2))
     monkeypatch.setattr(
         engine,
@@ -170,8 +173,8 @@ def test_memory_stop_saves_state_and_raises_out_of_memory(tmp_path, monkeypatch)
     else:
         raise AssertionError("expected OutOfMemoryError")
 
-    assert args["checkpoint_path"].exists()
-    assert args["resume_path"].exists()
+    assert not args["checkpoint_path"].exists()
+    assert not args["resume_path"].exists()
 
 
 def test_train_step_shrinks_micro_batch_on_out_of_memory(tmp_path, monkeypatch):
@@ -226,3 +229,33 @@ def test_chunked_loss_matches_the_whole_batch_loss():
     for p, g in zip(model.parameters(), gradients, strict=True):
         torch.testing.assert_close(p.grad, g, atol=1e-5, rtol=1e-4)
     assert torch.allclose(chunked, whole, atol=1e-5)
+
+
+def test_resume_preserves_master_weights_and_final_result(tmp_path, monkeypatch):
+    from safetensors.torch import load_file
+
+    cfg = train_cfg(max_steps=3, eval_interval=1, checkpoint_interval=1)
+    reference = fit_args(tmp_path / "continuous", cfg)
+    interrupted = fit_args(tmp_path / "interrupted", cfg)
+    loop.fit(**reference)
+    original = engine.train_step
+    calls = 0
+
+    def stop_after_one_update(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "train_step", stop_after_one_update)
+    with pytest.raises(KeyboardInterrupt):
+        loop.fit(**interrupted)
+    monkeypatch.setattr(engine, "train_step", original)
+    loop.fit(**interrupted)
+
+    expected = load_file(reference["checkpoint_path"])
+    actual = load_file(interrupted["checkpoint_path"])
+    assert actual.keys() == expected.keys()
+    for name in expected:
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)

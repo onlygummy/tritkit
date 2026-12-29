@@ -62,53 +62,33 @@ def fit(
     resume_path = Path(resume_path)
 
     continuing = _can_resume(cfg, checkpoint_path, resume_path, fingerprint)
-    if cfg.resume and resume_path.exists() and not continuing:
+    if not continuing and any(
+        path.exists() for path in (checkpoint_path, best_path, resume_path)
+    ):
         reason = reporting.resume_reason(
             cfg, checkpoint_path, resume_path, fingerprint, model_cfg, tokenizer
         )
-        print(f"cannot resume ({reason}); starting fresh", file=sys.stderr)
-        resume.discard(resume_path)
-    if not cfg.resume:
-        if resume_path.exists():
-            print(
-                "resume=False; discarding saved state and starting fresh",
-                file=sys.stderr,
-            )
-        resume.discard(resume_path)
+        raise CheckpointError(
+            f"Cannot resume ({reason}). Choose a new output directory."
+        )
 
     resumed = None
     ckpt = None
     if continuing:
-        try:
-            ckpt = load_checkpoint(
-                checkpoint_path, device, ternary_group=cfg.ternary_group
+        ckpt = load_checkpoint(checkpoint_path, device, ternary_group=cfg.ternary_group)
+        model = ckpt.model
+        optimizer = make_optimizer(model, cfg.lr, cfg.weight_decay)
+        resumed = resume.load(
+            resume_path,
+            model,
+            optimizer,
+            expect_step=ckpt.step,
+            expect_fingerprint=fingerprint,
+        )
+        if resumed is None:
+            raise CheckpointError(
+                "Cannot restore master weights or optimizer state. Choose a new output directory."
             )
-            model = ckpt.model
-            model_cfg = ckpt.model_config
-            optimizer = make_optimizer(model, cfg.lr, cfg.weight_decay)
-            state = resume.load(
-                resume_path,
-                model,
-                optimizer,
-                expect_step=ckpt.step,
-                expect_fingerprint=fingerprint,
-            )
-            if state is None:
-                print(
-                    "resume state does not match the checkpoint; starting fresh",
-                    file=sys.stderr,
-                )
-                resume.discard(resume_path)
-                continuing = False
-            else:
-                resumed = state
-        except (CheckpointError, OSError) as error:
-            print(
-                f"could not load checkpoint ({error}); starting fresh",
-                file=sys.stderr,
-            )
-            resume.discard(resume_path)
-            continuing = False
 
     if not continuing:
         seed_everything(cfg.seed)
@@ -167,6 +147,7 @@ def fit(
     peak_gb = 0.0
     current_step = step
     last_train_loss = float("nan")
+    updating = False
     try:
         with progress:
             for current_step in range(step + 1, cfg.max_steps + 1):
@@ -184,6 +165,7 @@ def fit(
                 for group in optimizer.param_groups:
                     group["lr"] = lr
 
+                updating = True
                 train_loss, plan = engine.train_step(
                     model,
                     optimizer,
@@ -195,6 +177,7 @@ def fit(
                     rng,
                     progress=progress,
                 )
+                updating = False
                 last_train_loss = train_loss
                 progress.update(current_step, train_loss, lr)
                 if current_step == 1:
@@ -233,31 +216,31 @@ def fit(
                             mode=mode,
                             progress=progress,
                         )
-                    if (
-                        current_step % cfg.checkpoint_interval == 0
-                        and current_step != cfg.max_steps
-                    ):
-                        artifacts.save(
-                            model,
-                            model_cfg,
-                            tokenizer,
-                            cfg,
-                            current_step,
-                            val_loss,
-                            checkpoint_path,
-                            fingerprint,
-                            mode=mode,
-                            progress=progress,
-                        )
-                        artifacts.save_resume(
-                            model,
-                            optimizer,
-                            rng,
-                            eval_rng,
-                            current_step,
-                            resume_path,
-                            fingerprint,
-                        )
+                if (
+                    current_step % cfg.checkpoint_interval == 0
+                    and current_step != cfg.max_steps
+                ):
+                    artifacts.save(
+                        model,
+                        model_cfg,
+                        tokenizer,
+                        cfg,
+                        current_step,
+                        last_val,
+                        checkpoint_path,
+                        fingerprint,
+                        mode=mode,
+                        progress=progress,
+                    )
+                    artifacts.save_resume(
+                        model,
+                        optimizer,
+                        rng,
+                        eval_rng,
+                        current_step,
+                        resume_path,
+                        fingerprint,
+                    )
 
             if cfg.max_steps % cfg.eval_interval:
                 val_loss = engine.evaluate(
@@ -293,6 +276,12 @@ def fit(
                         progress=progress,
                     )
     except KeyboardInterrupt:
+        if updating:
+            print(
+                "Interrupted during an update. The previous saved state was preserved.",
+                file=sys.stderr,
+            )
+            raise
         val_loss = _fallback_val(last_val, resumed, checkpoint_path)
         artifacts.save(
             model,
@@ -321,6 +310,10 @@ def fit(
         )
         raise
     except engine.MemoryExhausted as error:
+        if updating:
+            raise OutOfMemoryError(
+                f"{error} The previous saved state was preserved."
+            ) from error
         val_loss = _fallback_val(last_val, resumed, checkpoint_path)
         artifacts.save(
             model,

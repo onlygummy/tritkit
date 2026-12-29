@@ -90,11 +90,10 @@ def pretrain(
     counts, records = info["tokens"], info["records"]
     checkpoint = cfg.output / "checkpoint.safetensors"
     tokenizer_path = cfg.output / "tokenizer.json"
-    copyfile(folder / "tokenizer.json", tokenizer_path)
-    tokenizer = BPETokenizer.load(tokenizer_path)
+    tokenizer = BPETokenizer.load(folder / "tokenizer.json")
     print(f"pretraining: {steps} updates × {update} tokens | corpus {counts}")
     chosen = "pretraining"
-    corpus_sha = digest(folder / "manifest.json")
+    corpus_sha = f"{digest(folder / 'manifest.json')}:{tokens}"
     output_dir = cfg.output
     fingerprint_value = fingerprint(chosen, cfg, corpus_sha, tokenizer)
 
@@ -132,6 +131,7 @@ def pretrain(
         mode=chosen,
     )
 
+    copyfile(folder / "tokenizer.json", tokenizer_path)
     exports: dict[str, Path] = {}
     if cfg.export:
         from . import export as export_mod
