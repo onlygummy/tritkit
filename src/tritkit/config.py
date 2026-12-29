@@ -75,8 +75,8 @@ class TrainConfig:
     """Optimisation, evaluation and quantisation settings.
 
     `effective_batch` is the invariant. `batch_size` is the micro batch the
-    machine can hold; the RAM guard may halve it and double accumulation,
-    never the product, so loss curves stay comparable across machines.
+    machine can hold; the RAM guard may shrink it and increase accumulation
+    without changing their product, so loss curves stay comparable across machines.
     """
 
     effective_batch: int = 32

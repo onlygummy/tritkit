@@ -63,6 +63,24 @@ def test_ram_guard_halves_the_batch_when_memory_runs_low(monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("effective", "micro", "expected"),
+    [(24, 3, 1), (25, 5, 1), (30, 5, 2), (35, 7, 1)],
+)
+def test_ram_guard_preserves_effective_batch_for_odd_micro_batches(
+    monkeypatch, effective, micro, expected
+):
+    plan = resources.plan_for(CPU, effective_batch=effective, batch_size=micro)
+    monkeypatch.setattr(resources, "psutil", _FakePsutil(available_gb=0.5))
+    adjusted = resources.throttle_if_low_ram(plan)
+    assert adjusted is not None
+    assert (adjusted.batch_size, adjusted.grad_accum) == (
+        expected,
+        effective // expected,
+    )
+    assert adjusted.batch_size * adjusted.grad_accum == effective
+
+
 def test_ram_guard_leaves_roomy_machines_alone(monkeypatch):
     plan = resources.plan_for(CPU, effective_batch=32, batch_size=32)
     monkeypatch.setattr(resources, "psutil", _FakePsutil(available_gb=8.0))
