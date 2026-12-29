@@ -25,6 +25,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from . import metadata as schema
+from .optimize import restore_scaler_state, scaler_state
 
 # The AdamW state per parameter. `step` is the bias-correction counter.
 SLOTS = ("step", "exp_avg", "exp_avg_sq")
@@ -97,6 +98,9 @@ def save(
     }
     if scalars:
         metadata[schema.OPTIMIZER_SCALARS] = json.dumps(scalars)
+    scale = scaler_state(optimizer)
+    if scale is not None:
+        metadata[schema.GRAD_SCALER] = json.dumps(scale)
 
     tmp = path.with_name(path.name + ".tmp")
     try:
@@ -158,6 +162,9 @@ def load(
             train_rng = json.loads(metadata[schema.RNG_TRAIN])
             eval_rng = json.loads(metadata[schema.RNG_EVAL])
             scalars = json.loads(metadata.get(schema.OPTIMIZER_SCALARS, "{}"))
+            scale = json.loads(metadata.get(schema.GRAD_SCALER, "null"))
+            if scale is not None and not isinstance(scale, dict):
+                return None
             torch_state = handle.get_tensor(schema.TORCH_RNG)
 
             keys = set(handle.keys())
@@ -200,6 +207,7 @@ def load(
                 if name in by_name:
                     optimizer.state.setdefault(by_name[name], {})[slot] = value
 
+            restore_scaler_state(optimizer, scale)
             return State(step=step, train_rng=train_rng, eval_rng=eval_rng)
     except Exception:
         return None

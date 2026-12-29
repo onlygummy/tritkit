@@ -88,3 +88,53 @@ def test_ternary_group_reaches_every_quantised_layer():
     model = GPT(tiny_cfg(), ternary_group=16)
     assert model.blocks[0].attn.qkv.group == 16
     assert model.blocks[0].ff.net[0].group == 16
+
+
+def test_last_logits_match_full_forward_and_project_only_one_position():
+    torch.manual_seed(3)
+    cfg = tiny_cfg()
+    model = GPT(cfg).eval()
+    x = torch.randint(0, cfg.vocab_size, (2, 8))
+    with torch.no_grad():
+        full, _ = model(x)
+        shapes = []
+        hook = model.lm_head.register_forward_pre_hook(
+            lambda _, args: shapes.append(args[0].shape)
+        )
+        try:
+            last = model.next_logits(x)
+            cached, _ = model.next_logits_cached(x)
+        finally:
+            hook.remove()
+    torch.testing.assert_close(last, full[:, -1], atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(last, cached, atol=1e-6, rtol=1e-5)
+    assert shapes == [(2, cfg.d_model), (2, cfg.d_model)]
+
+
+def test_kv_cache_matches_full_prefix_for_single_and_multi_token_suffixes():
+    torch.manual_seed(3)
+    cfg = tiny_cfg(dropout=0.1)
+    model = GPT(cfg).eval()
+    x = torch.randint(0, cfg.vocab_size, (2, cfg.block_size))
+    cache = None
+    offset = 0
+    with torch.no_grad():
+        for width in (2, 1, 4, 1, 8):
+            end = offset + width
+            logits, cache = model.next_logits_cached(x[:, offset:end], cache)
+            expected = model.next_logits(x[:, :end])
+            torch.testing.assert_close(logits, expected, atol=1e-6, rtol=1e-5)
+            assert len(cache) == cfg.n_layers
+            for key, value in cache:
+                shape = (2, cfg.n_heads, end, cfg.d_model // cfg.n_heads)
+                assert key.shape == value.shape == shape
+            offset = end
+    assert offset == cfg.block_size
+    with pytest.raises(ValueError, match="within block_size"):
+        model.next_logits_cached(x[:, :1], cache)
+
+
+def test_cached_forward_requires_eval_mode():
+    model = GPT(tiny_cfg())
+    with pytest.raises(ValueError, match="eval mode"):
+        model.next_logits_cached(torch.zeros((1, 2), dtype=torch.long))

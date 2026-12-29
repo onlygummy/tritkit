@@ -71,7 +71,7 @@ def startup_lines(
 ) -> list[str]:
     """The compact run summary printed before training starts."""
     step_tokens = tokens_per_step(plan, model_cfg)
-    dtype = "bf16" if plan.dtype == "bf16" else "fp32"
+    dtype = plan.dtype
     lines = [
         f"model {params:,} parameters | "
         f"{model_cfg.n_layers} layers x {model_cfg.d_model} | "
@@ -86,6 +86,8 @@ def startup_lines(
         f"checkpoint every {cfg.checkpoint_interval}",
         f"output {output_dir}",
     ]
+    if plan.diagnostic:
+        lines.append(plan.diagnostic)
     if resumed_step is not None:
         lines.append(
             f"resumed at step {resumed_step}/{cfg.max_steps} from {checkpoint_name}"

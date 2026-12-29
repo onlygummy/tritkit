@@ -4,7 +4,7 @@ TritKit pretrains small ternary language models from scratch through a Python
 API. Train from a local corpus or a Hugging Face dataset, then open the exported
 TQ1_0 GGUF in llama.cpp.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb) (release) · [Development notebook](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining-dev.ipynb)
 
 ## Features
 
@@ -13,16 +13,19 @@ TQ1_0 GGUF in llama.cpp.
   TritKit counts the prepared train tokens, automatically schedules optimizer updates and
   reports both corpus tokens and processed training tokens.
 - **Automatic hardware and memory management.** TritKit checks CUDA and free
-  VRAM before choosing a device. On CUDA it uses BF16 when supported and
-  FP32 otherwise. If the BF16 check fails, it reports the error and keeps
-  CUDA in FP32. It limits CPU threads and can shrink the microbatch under
-  memory pressure while keeping the effective batch size through gradient
-  accumulation.
+  VRAM and estimates the training memory footprint before choosing a device
+  and microbatch. CUDA can use BF16, FP16 with gradient scaling, or FP32; CPU
+  uses FP32. The estimate is a starting point, not a guarantee of available
+  memory. It limits CPU threads and can shrink the microbatch under memory
+  pressure while keeping the effective batch size through gradient accumulation.
 - **Ternary models for llama.cpp.** Train a built-in model preset or your own
   configuration with ternary QAT. Export standard GPT-NeoX TQ1_0 GGUF for
   inference in llama.cpp.
 - **Reusable data and training state.** Cache tokenized corpora and resume
   interrupted runs with matching settings and saved optimizer and RNG state.
+- **Reliable evaluation and run metrics.** Compare models on fixed held-out
+  windows, distinguish completed updates from the best exported checkpoint,
+  and inspect per-run JSONL metrics.
 
 ## Quickstart
 
@@ -30,6 +33,13 @@ Install TritKit with Python 3.12 or newer.
 
 ```sh
 pip install tritkit==0.0.4
+```
+
+The latest release tag is pinned above. This README describes development on
+`main`; to try the unreleased features, install from a checkout or use:
+
+```sh
+pip install git+https://github.com/onlygummy/tritkit.git@main
 ```
 
 ```python
@@ -64,7 +74,8 @@ run = pretrain("./data")
 A directory can mix TXT, JSONL and Parquet files. Files are read directly from
 that directory. Put one document per line in TXT files. For JSONL and Parquet,
 use a `text` or `content` column. Use `DatasetConfig` for a different column,
-a named split, a pinned revision, or the optional Thai filter.
+a named split, a pinned revision, the optional Thai filter, or an advanced
+corpus preparation target.
 
 ```python
 from tritkit import DatasetConfig, pretrain
@@ -84,18 +95,28 @@ run = pretrain("aisingapore/WangchanLION-Curated", tokens=10_000_000)
 ```
 
 The budget rounds up to a whole optimizer update. Each update processes
-`effective_batch * block_size` tokens. The trainer samples random windows
-and may revisit the same tokens. The final summary reports corpus tokens,
-optimizer updates and tokens processed during training. In Python, read
-`run.train_tokens` and `run.processed_tokens`.
+`effective_batch * block_size` tokens. By default TritKit draws shuffled
+non-overlapping, complete context windows before repeating an epoch (an
+incomplete trailing window is skipped). A shorter budget can stop partway
+through an epoch. Choose `TrainConfig(sampling="random")` for random
+windows with replacement. Fixed validation/test windows make
+loss comparisons independent of the current microbatch. The final summary
+reports corpus tokens, completed optimizer updates and tokens processed
+during training. In Python, read `run.train_tokens` and `run.processed_tokens`.
 
 Corpus preparation independently targets 1,000,000 train tokens by default.
 It normalizes and deduplicates documents, assigns train, validation and test
 splits, and fits the tokenizer on training text. Preparation may stop below
 the target when the source runs out or read further to fill the held-out
-splits. Changing `tokens` leaves the preparation target unchanged. Pin the
-Hugging Face revision to prepare the same data across runs. Prepared token shards are
-cached under `.cache/tritkit/` by default.
+splits. Changing `tokens` leaves the preparation target unchanged. For a
+larger dataset, pass an explicit corpus preparation target:
+
+```python
+run = pretrain(DatasetConfig("org/my-dataset", corpus_tokens=10_000_000))
+```
+
+Pin the Hugging Face revision to prepare the same data across runs. Prepared
+token shards are cached under `.cache/tritkit/` by default.
 
 Use `estimate()` to compare models before training.
 
@@ -125,7 +146,10 @@ llama-completion -m /path/to/checkpoint.ternary.gguf -no-cnv -p "ประเท
 The example trains a base model for text continuation. A short training budget
 is useful for testing the pipeline. Evaluate model quality on held-out data
 after a longer run. You can also generate in Python from the safetensors
-checkpoint with `tritkit.generate(run.checkpoint, "ประเทศไทยมี")`.
+checkpoint with `tritkit.generate(run.checkpoint, "ประเทศไทยมี")`. Python
+inference projects only the final token and uses a KV cache until the context
+window slides; it then rebuilds the cropped context to preserve the same
+semantics. Pass `use_cache=False` to compare with uncached generation.
 
 ## Save and resume a run
 
@@ -133,7 +157,31 @@ Each call without an explicit `output` creates a fresh directory under
 `runs/`. For a run you want to resume, pass a stable `output` path and reuse
 the same data and training settings. On Colab, use a mounted
 Google Drive path for `output` and `cache_dir` to persist files across
-sessions. A new run is required when migrating checkpoints from 0.0.2 or changing training settings.
+sessions. Use the same device type (CPU or CUDA) for exact RNG restoration.
+Checkpoint and optimizer state are committed as a recoverable pair;
+training resumes from the last completed update rather than an interrupted
+partial update. Changing training settings or sampling semantics requires a
+new run.
+
+The returned `run.step` counts completed optimizer updates, while
+`run.best_step` and `run.best_val_loss` identify the checkpoint selected during
+training. `run.val_loss` (also `run.exported_val_loss`) and `run.test_loss`
+are measured after loading the serialized selected checkpoint; they may
+differ slightly from the QAT selection metric. `run.final_val_loss` records
+the validation loss at the final update.
+
+## Training metrics and benchmarks
+
+Each run writes `metrics.jsonl` beside its checkpoint. The JSON Lines journal
+records completed optimizer updates, evaluations and checkpoint steps, with
+loss, perplexity, actual processed tokens, tokens per second, learning rate,
+the active device/precision/batch plan, process RAM and observed CUDA memory
+counters. Unavailable measurements are `null`. On resume, records after
+the recovered checkpoint are discarded before new observations are appended.
+
+Run `uv run python benchmarks/bench_train.py --preset nano` for a short training
+benchmark using the bundled text. See [BENCHMARK.md](BENCHMARK.md) for measured
+results and options.
 
 ## Development
 
@@ -148,3 +196,8 @@ uv run ty check src
 CI tests Ubuntu and Windows on Python 3.12 and 3.14. A matching version tag
 builds the wheel and source distribution, publishes them to PyPI through
 Trusted Publishing and attaches them to a GitHub Release.
+
+The GGUF integration test invokes a real `llama-completion` executable if
+available on PATH or through the `TRITKIT_LLAMA_COMPLETION` environment variable.
+It skips when no executable is installed locally. CI runs it with a
+checksum-pinned official llama.cpp CPU release on Ubuntu/Python 3.12.

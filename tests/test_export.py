@@ -1,3 +1,6 @@
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -273,3 +276,59 @@ def test_failed_export_keeps_existing_target_and_removes_temp(
 
     assert target.read_bytes() == b"previous"
     assert not (out / "ckpt.ternary.tmp.gguf").exists()
+
+
+def test_llama_cpp_loads_and_generates_from_exported_gguf(tmp_path, bpe_tokenizer):
+    """Exercise the external runtime, not only our own GGUF reader."""
+    configured = os.environ.get("TRITKIT_LLAMA_COMPLETION")
+    executable = configured or shutil.which("llama-completion")
+    if executable is None:
+        pytest.skip(
+            "llama-completion not installed; set TRITKIT_LLAMA_COMPLETION "
+            "or add it to PATH to run the real runtime integration test"
+        )
+    if configured is not None and not Path(configured).is_file():
+        pytest.fail(f"Configured llama-completion does not exist: {configured}")
+
+    checkpoint_path = tmp_path / "model.safetensors"
+    write_checkpoint(
+        checkpoint_path,
+        bpe_tokenizer,
+        d_model=256,
+        n_layers=1,
+        block_size=64,
+        quantized=True,
+        group=256,
+    )
+    target = export_mod.write_exports(
+        ["ternary"], checkpoint_path=checkpoint_path, output_dir=tmp_path
+    )["ternary"]
+    result = subprocess.run(
+        [
+            str(executable),
+            "-m",
+            str(target.resolve()),
+            "-p",
+            "สวัสดี",
+            "-no-cnv",
+            "--no-display-prompt",
+            "--ignore-eos",
+            "--special",
+            "--temp",
+            "0",
+            "-ngl",
+            "0",
+            "-n",
+            "4",
+            "-t",
+            "1",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip(), result.stderr

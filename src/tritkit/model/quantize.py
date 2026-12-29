@@ -12,15 +12,17 @@ from ..config import DEFAULT_TERNARY_GROUP
 
 TRITS_PER_BYTE = 5  # 3**5 = 243, the most that fits in a byte
 
-# Set while training. When true, every QuantLinear fake-quantises its weight
-# in the forward pass so the model learns to live with the ternary grid.
-QAT = False
 
+def set_qat(model: torch.nn.Module, enabled: bool) -> None:
+    """Set fake quantization only for the given model (or a single layer).
 
-def set_qat(enabled: bool) -> None:
-    """Turn fake quantization on or off for every QuantLinear."""
-    global QAT
-    QAT = enabled
+    Keep QAT independent of the model's training/evaluation mode: validation
+    during training must measure the quantized weights, but checkpoint
+    inference uses weights that have already been quantized when saved.
+    """
+    for module in model.modules():
+        if isinstance(module, QuantLinear):
+            module.set_qat(enabled)
 
 
 def _ternary(blocks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -54,10 +56,9 @@ class QuantLinear(torch.nn.Linear):
     gradient with respect to `w` is the identity and a cached `wq` gives the
     same forward value and the same backward value as recomputing it.
     `Tensor._version` rises on every in-place update, including AdamW's, so
-    the cache invalidates itself and no caller has to remember.
+    the cache invalidates itself. Parameter replacement and device/dtype
+    conversion also invalidate it. Each layer owns its QAT flag and cache.
     """
-
-    _ternary: tuple[int, torch.Tensor] | None = None
 
     def __init__(
         self,
@@ -68,9 +69,22 @@ class QuantLinear(torch.nn.Linear):
     ) -> None:
         super().__init__(in_features, out_features, bias=bias)
         self.group = group
+        self.qat_enabled = False
+        self._ternary: tuple[torch.Tensor, int, torch.Tensor] | None = None
+
+    def set_qat(self, enabled: bool) -> None:
+        self.qat_enabled = enabled
+        if not enabled:
+            self._ternary = None
+
+    def _apply(self, fn, recurse: bool = True):
+        # The cache is derived state, not a model parameter or buffer.
+        # Release it before .to(), .half(), etc., including device moves.
+        self._ternary = None
+        return super()._apply(fn, recurse=recurse)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        if not QAT:
+        if not self.qat_enabled:
             return F.linear(input, self.weight, self.bias)
         return F.linear(input, self._quantized(), self.bias)
 
@@ -80,15 +94,26 @@ class QuantLinear(torch.nn.Linear):
         Outside autograd (evaluation) the rounded value can be returned as it
         is: there is no gradient to route.
         """
+        if self.weight.is_inference():
+            # Inference tensors do not have a version counter.
+            return fake_quantize(self.weight, self.group)
         version = self.weight._version
         cached = self._ternary
-        if cached is None or cached[0] != version:
-            cached = (version, fake_quantize(self.weight, self.group).detach())
+        if (
+            cached is None
+            or cached[0] is not self.weight
+            or cached[1] != version
+            or cached[2].device != self.weight.device
+            or cached[2].dtype != self.weight.dtype
+        ):
+            with torch.no_grad():
+                rounded = fake_quantize(self.weight, self.group).detach()
+            cached = (self.weight, version, rounded)
             self._ternary = cached
         if not torch.is_grad_enabled():
-            return cached[1]
+            return cached[2]
         # Forward sees the rounded value; backward sees an identity.
-        return self.weight + (cached[1] - self.weight).detach()
+        return self.weight + (cached[2] - self.weight).detach()
 
 
 # --- byte packing, used by the checkpoint ----------------------------------

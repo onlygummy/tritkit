@@ -6,23 +6,26 @@ its result under benchmarks/results/bench-<timestamp>.json; both are
 gitignored and stay local.
 
 Usage:
-    uv run python benchmarks/bench_train.py --tokens 819200
+    uv run python benchmarks/bench_train.py --preset nano
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import platform
+import sys
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
 import psutil
 
 import tritkit
-from tritkit import Config, ModelConfig, TrainConfig
+from tritkit import Config, TrainConfig
 
 SAMPLE_SECONDS = 0.05
 
@@ -35,11 +38,14 @@ class RssSampler:
         self._process = psutil.Process()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
-        self._samples: list[int] = []
+        self._min: int | None = None
+        self._max = 0
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self._samples.append(self._process.memory_info().rss)
+            rss = self._process.memory_info().rss
+            self._min = rss if self._min is None else min(self._min, rss)
+            self._max = max(self._max, rss)
             self._stop.wait(self._interval)
 
     def start(self) -> None:
@@ -50,54 +56,122 @@ class RssSampler:
         self._thread.join()
 
     @property
-    def min_mb(self) -> float:
-        return min(self._samples) / (1024 * 1024)
+    def min_mib(self) -> float:
+        return (self._min or 0) / (1024 * 1024)
 
     @property
-    def max_mb(self) -> float:
-        return max(self._samples) / (1024 * 1024)
+    def max_mib(self) -> float:
+        return self._max / (1024 * 1024)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Measure tritkit training time and process RAM."
+        description="Measure tritkit training time, process RAM and GPU memory."
     )
-    parser.add_argument("--data", type=Path, default=Path("data"))
-    parser.add_argument("--tokens", type=int, default=819200)
+    parser.add_argument("--data", type=Path, default=Path("example/smoke-corpus.txt"))
+    parser.add_argument("--tokens", type=int, default=32_000)
+    parser.add_argument("--preset", choices=tuple(tritkit.PRESETS), default="nano")
     parser.add_argument("--effective-batch", type=int, default=32)
-    parser.add_argument("--d-model", type=int, default=128)
-    parser.add_argument("--n-layers", type=int, default=4)
-    parser.add_argument("--n-heads", type=int, default=4)
-    parser.add_argument("--block-size", type=int, default=256)
-    parser.add_argument("--vocab-size", type=int, default=4096)
+    parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--d-model", type=int)
+    parser.add_argument("--n-layers", type=int)
+    parser.add_argument("--n-heads", type=int)
+    parser.add_argument("--block-size", type=int)
+    parser.add_argument("--vocab-size", type=int)
     parser.add_argument("--output", type=Path, default=Path("benchmarks/runs"))
     parser.add_argument("--results", type=Path, default=Path("benchmarks/results"))
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def build_config(args: argparse.Namespace, stamp: str) -> Config:
-    """Model and training settings for one benchmark run."""
-    model = ModelConfig(
-        d_model=args.d_model,
-        n_layers=args.n_layers,
-        n_heads=args.n_heads,
-        block_size=args.block_size,
-        vocab_size=args.vocab_size,
-    )
-    # Keep TrainConfig.progress at its default (True) so the package's
-    # progress line behaves exactly as in a normal run on a TTY.
+    overrides = {
+        key: value
+        for key in ("d_model", "n_layers", "n_heads", "block_size", "vocab_size")
+        if (value := getattr(args, key)) is not None
+    }
+    model = replace(tritkit.PRESETS[args.preset], **overrides)
+    # Benchmark a genuinely ternary model, not the partially quantised
+    # historical d_model=128 example (whose QKV and FFN-up skip 256 groups).
+    if model.d_model % 256:
+        raise tritkit.ConfigError("Benchmark width must be divisible by 256 for TQ1_0")
     train = TrainConfig(
         effective_batch=args.effective_batch,
-        batch_size=args.effective_batch,
+        batch_size=(
+            args.effective_batch if args.batch_size is None else args.batch_size
+        ),
         resume=False,
     )
-    # No export: this benchmark measures training only.
+    # No export: report training only; the llama.cpp integration covers export.
     return Config(
         model=model,
         train=train,
         output=args.output / stamp,
         export=(),
     )
+
+
+def hardware_payload() -> dict:
+    cpu = platform.processor()
+    if not cpu and sys.platform == "linux":
+        try:
+            for line in Path("/proc/cpuinfo").read_text().splitlines():
+                if line.startswith("model name"):
+                    cpu = line.partition(":")[2].strip()
+                    break
+        except OSError:
+            pass
+    payload = {
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "python": platform.python_version(),
+        "cpu": cpu or None,
+        "cpu_physical_cores": psutil.cpu_count(logical=False),
+        "cpu_logical_cores": psutil.cpu_count(logical=True),
+        "ram_total_bytes": psutil.virtual_memory().total,
+        "cuda": {"available": None},
+    }
+    # Avoid importing torch merely to gather metadata in a failed benchmark.
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return payload
+    payload["torch"] = torch.__version__
+    payload["cuda"]["available"] = False
+    try:
+        if torch.cuda.is_available():
+            properties = torch.cuda.get_device_properties(0)
+            payload["cuda"] = {
+                "available": True,
+                "name": properties.name,
+                "total_vram_bytes": properties.total_memory,
+                "compute_capability": [properties.major, properties.minor],
+            }
+    except (OSError, RuntimeError) as exc:
+        payload["cuda"] = {"available": None, "probe_error": str(exc)}
+    return payload
+
+
+def metrics_summary(path: Path) -> dict:
+    """Read the journal one record at a time (even for billion-token runs)."""
+    if not path.is_file():
+        return {}
+    summary = {}
+    with path.open(encoding="utf-8", errors="replace") as records:
+        for line in records:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if row.get("event") in ("start", "resume"):
+                summary.setdefault("initial_microbatch", row.get("microbatch"))
+            for key in ("device", "dtype", "threads", "microbatch", "grad_accum"):
+                if row.get(key) is not None:
+                    summary[key] = row[key]
+            for key in ("vram_peak_allocated_bytes", "vram_peak_reserved_bytes"):
+                if row.get(key) is not None:
+                    summary[key] = max(summary.get(key, 0), row[key])
+    return summary
 
 
 def result_payload(
@@ -109,14 +183,19 @@ def result_payload(
     sampler: RssSampler,
 ) -> dict:
     """Everything one benchmark run reports, including failures."""
+    metrics_path = config.output / "metrics.jsonl"
     payload = {
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
         "wall_seconds": round(wall_seconds, 3),
-        "rss_min_mb": round(sampler.min_mb, 1),
-        "rss_max_mb": round(sampler.max_mb, 1),
+        "rss_min_mib": round(sampler.min_mib, 1),
+        "rss_max_mib": round(sampler.max_mib, 1),
         "requested_training_tokens": args.tokens,
+        "preset": args.preset,
         "model": asdict(config.model),
         "effective_batch": args.effective_batch,
+        "hardware": hardware_payload(),
+        "compute": metrics_summary(metrics_path),
+        "metrics": str(metrics_path) if metrics_path.is_file() else None,
         "error": error,
     }
     if result is not None:
@@ -124,13 +203,25 @@ def result_payload(
             {
                 "elapsed_seconds": round(result.elapsed, 3),
                 "step": result.step,
+                "best_step": getattr(result, "best_step", None),
                 "mode": result.mode,
                 "params": result.params,
-                "val_loss": result.val_loss,
+                "val_loss": result.val_loss if math.isfinite(result.val_loss) else None,
+                "test_loss": result.test_loss
+                if math.isfinite(result.test_loss)
+                else None,
                 "train_records": result.train_records,
                 "val_records": result.val_records,
                 "train_tokens": result.train_tokens,
                 "val_tokens": result.val_tokens,
+                "test_tokens": result.test_tokens,
+                "processed_tokens": result.processed_tokens,
+                "tokens_per_training_second": (
+                    result.processed_tokens / result.elapsed if result.elapsed else None
+                ),
+                "tokens_per_wall_second": (
+                    result.processed_tokens / wall_seconds if wall_seconds else None
+                ),
                 "checkpoint": str(result.checkpoint),
             }
         )
@@ -139,7 +230,7 @@ def result_payload(
 
 def main() -> int:
     args = parse_args()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     args.results.mkdir(parents=True, exist_ok=True)
     result_path = args.results / f"bench-{stamp}.json"
     config = build_config(args, stamp)
@@ -165,11 +256,13 @@ def main() -> int:
         wall_seconds = time.perf_counter() - started
         sampler.stop()
         payload = result_payload(args, config, result, error, wall_seconds, sampler)
-        result_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        result_path.write_text(
+            json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
         print(f"results: {result_path}")
         print(
-            f"time: {wall_seconds:.1f}s | rss min {sampler.min_mb:.1f} MB"
-            f" | rss max {sampler.max_mb:.1f} MB"
+            f"time: {wall_seconds:.1f}s | rss min {sampler.min_mib:.1f} MiB"
+            f" | rss max {sampler.max_mib:.1f} MiB"
         )
     return 0
 

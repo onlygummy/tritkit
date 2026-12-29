@@ -1,5 +1,6 @@
 """Pretraining scheduled from the prepared train corpus."""
 
+import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copyfile
@@ -36,6 +37,19 @@ class RunResult:
     test_loss: float
     test_tokens: int = 0
     cache_dir: Path | None = None
+    best_step: int = 0
+    best_val_loss: float = float("nan")
+    final_val_loss: float = float("nan")
+
+    @property
+    def completed_step(self) -> int:
+        """Number of successfully completed optimizer updates."""
+        return self.step
+
+    @property
+    def exported_val_loss(self) -> float:
+        """Validation loss measured on the serialized checkpoint itself."""
+        return self.val_loss
 
     @property
     def gguf_path(self) -> Path | None:
@@ -58,6 +72,7 @@ def pretrain(
 
     if tokens is not None and (type(tokens) is not int or tokens < 1):
         raise ConfigError("tokens must be a positive integer")
+    auto_train = train is None
     model, train = training_plan(model, parameters, train)
     if not 259 <= model.vocab_size <= 65536:
         raise ConfigError("byte BPE requires vocab_size between 259 and 65536")
@@ -81,12 +96,15 @@ def pretrain(
         )
     )
     source = dataset if isinstance(dataset, DatasetConfig) else DatasetConfig(dataset)
+    corpus_target = (
+        DEFAULT_CORPUS_TOKENS if source.corpus_tokens is None else source.corpus_tokens
+    )
     try:
         folder, info = prepare(
             source,
             Path(cache_dir),
             model.vocab_size,
-            DEFAULT_CORPUS_TOKENS,
+            corpus_target,
             model.block_size,
             train.seed,
         )
@@ -104,10 +122,11 @@ def pretrain(
             warmup_steps=min(train.warmup_steps, steps // 50),
             eval_batches=min(
                 train.eval_batches,
-                max(1, steps * train.effective_batch // (10 * train.batch_size)),
+                max(1, steps // 10),
             ),
         ),
     )
+    _warn_small_holdout(counts, model.block_size, cfg.train, training_tokens)
     cfg.output.mkdir(parents=True, exist_ok=True)
     if output is None:
         cfg = replace(
@@ -127,18 +146,20 @@ def pretrain(
 
     # The GPU probe imports torch; it runs after apply_env above.
     gpu = resources.probe_gpu()
+    model_cfg = replace(cfg.model, vocab_size=tokenizer.vocab_size)
     plan = resources.plan_for(
         cpu,
         gpu,
         effective_batch=cfg.train.effective_batch,
         batch_size=cfg.train.batch_size,
+        model_cfg=model_cfg,
+        train_cfg=cfg.train,
+        gpu_batch_size=cfg.train.effective_batch if auto_train else None,
     )
     resources.apply_torch(plan)
 
     from .data import batching
     from .training import loop
-
-    model_cfg = replace(cfg.model, vocab_size=tokenizer.vocab_size)
 
     def stream(part):
         return batching.TokenShards(shard_paths(folder, part, counts[part]))
@@ -194,6 +215,9 @@ def pretrain(
         test_loss=outcome.test_loss,
         cache_dir=folder,
         elapsed=outcome.elapsed,
+        best_step=outcome.best_step,
+        best_val_loss=outcome.best_val_loss,
+        final_val_loss=outcome.final_val_loss,
     )
 
 
@@ -212,3 +236,24 @@ def training_plan(model, parameters, train):
             micro //= 2
         train = replace(train, batch_size=micro)
     return model, train
+
+
+def _warn_small_holdout(
+    counts, block_size: int, train: TrainConfig, tokens: int
+) -> None:
+    """Don't treat a tiny smoke-test holdout as a reliable quality measure."""
+    if tokens < 100_000:
+        return
+    from .data.batching import full_windows
+
+    recommended = min(32, train.eval_batches * train.effective_batch)
+    for part in ("val", "test"):
+        windows = full_windows(counts[part], block_size)
+        if windows < recommended:
+            warnings.warn(
+                f"{part} split has only {windows} complete evaluation windows "
+                f"({counts[part]:,} tokens); aim for at least {recommended} "
+                "windows before judging model quality.",
+                RuntimeWarning,
+                stacklevel=3,
+            )

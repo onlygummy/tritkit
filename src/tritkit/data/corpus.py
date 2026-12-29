@@ -28,6 +28,15 @@ class DatasetConfig:
     text_field: str | None = None
     revision: str | None = None
     thai: bool = False
+    # Optional preparation target, independent of the training token budget.
+    # None uses the library's default.
+    corpus_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.corpus_tokens is not None and (
+            type(self.corpus_tokens) is not int or self.corpus_tokens < 1
+        ):
+            raise DataError("corpus_tokens must be a positive integer")
 
 
 def digest(path):
@@ -181,9 +190,13 @@ def prepare(cfg, root, vocab, target, block, seed):
         if not re.fullmatch("[0-9a-f]{40}", revision or ""):
             revision = HfApi().dataset_info(str(cfg.source), revision=revision).sha
         rows = remote_rows(cfg, revision, seed, str(root / "huggingface"))
+    dataset = asdict(cfg)
+    # The target lives in the folder name and manifest, not the dataset identity.
+    # This preserves reuse of existing caches for the same source.
+    dataset.pop("corpus_tokens")
     spec = dict(
         version=4,
-        dataset=asdict(cfg),
+        dataset=dataset,
         revision=revision,
         vocab=vocab,
         block=block,

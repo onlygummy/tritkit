@@ -11,6 +11,8 @@ keys, not a table lookup.
 
 from __future__ import annotations
 
+from typing import cast
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -19,6 +21,11 @@ from ..config import ModelConfig
 from .quantize import DEFAULT_TERNARY_GROUP, QuantLinear
 
 ROPE_BASE = 10000.0
+
+# Per-layer keys already have RoPE applied; values are unrotated. Caches are
+# local to a single inference request and do not become model parameters.
+KVCache = tuple[torch.Tensor, torch.Tensor]
+ModelCache = tuple[KVCache, ...]
 
 
 class Rotary(nn.Module):
@@ -35,16 +42,16 @@ class Rotary(nn.Module):
         self.register_buffer("cos", freqs.cos(), persistent=False)
         self.register_buffer("sin", freqs.sin(), persistent=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Rotate (B, H, T, head_dim) using positions starting at zero."""
+    def forward(self, x: torch.Tensor, offset: int = 0) -> torch.Tensor:
+        """Rotate (B, H, T, head_dim) using positions from ``offset``."""
         seq_len = x.size(-2)
-        if seq_len > self.cos.size(0):
+        end = offset + seq_len
+        if offset < 0 or end > self.cos.size(0):
             raise ValueError(
-                f"sequence length {seq_len} exceeds the rotary table "
-                f"({self.cos.size(0)})"
+                f"positions {offset}:{end} exceed the rotary table ({self.cos.size(0)})"
             )
-        cos = self.cos[:seq_len].view(1, 1, seq_len, -1)
-        sin = self.sin[:seq_len].view(1, 1, seq_len, -1)
+        cos = self.cos[offset:end].view(1, 1, seq_len, -1)
+        sin = self.sin[offset:end].view(1, 1, seq_len, -1)
         even, odd = x[..., 0::2], x[..., 1::2]
         rotated = torch.stack((even * cos - odd * sin, even * sin + odd * cos), dim=-1)
         return rotated.flatten(-2)
@@ -63,18 +70,42 @@ class CausalSelfAttention(nn.Module):
         self.dropout = nn.Dropout(cfg.dropout)
         self.rotary = Rotary(self.head_dim, cfg.block_size)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        batch, seq_len, d_model = x.shape
+    def _project(self, x: torch.Tensor, offset: int = 0):
+        batch, seq_len, _ = x.shape
         qkv = self.qkv(x).reshape(batch, seq_len, 3, self.n_heads, self.head_dim)
         q, k, v = (t.transpose(1, 2) for t in qkv.unbind(dim=2))
+        return self.rotary(q, offset), self.rotary(k, offset), v
 
-        q = self.rotary(q)
-        k = self.rotary(k)
+    def _output(self, out: torch.Tensor, shape: torch.Size) -> torch.Tensor:
+        return self.proj(out.transpose(1, 2).reshape(shape))
 
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        q, k, v = self._project(x)
         dropout = self.dropout.p if self.training else 0.0
         out = F.scaled_dot_product_attention(q, k, v, dropout_p=dropout, is_causal=True)
-        out = out.transpose(1, 2).reshape(batch, seq_len, d_model)
-        return self.proj(out)
+        return self._output(out, x.shape)
+
+    def forward_cached(
+        self, x: torch.Tensor, cache: KVCache | None
+    ) -> tuple[torch.Tensor, KVCache]:
+        """Attend to the already-processed prefix and append this suffix."""
+        offset = 0 if cache is None else cache[0].size(-2)
+        q, k, v = self._project(x, offset)
+        if cache is not None:
+            k = torch.cat((cache[0], k), dim=-2)
+            v = torch.cat((cache[1], v), dim=-2)
+        # For a cached suffix the causal triangle must start at its absolute
+        # query position. SDPA's is_causal=True uses a top-left triangle for
+        # non-square matrices, which would mask most of the prefix.
+        mask = None
+        if offset and x.size(1) > 1:
+            keys = torch.arange(k.size(-2), device=q.device)
+            queries = torch.arange(offset, offset + x.size(1), device=q.device)
+            mask = keys[None, :] <= queries[:, None]
+        out = F.scaled_dot_product_attention(
+            q, k, v, attn_mask=mask, is_causal=not offset
+        )
+        return self._output(out, x.shape), (k, v)
 
 
 class FeedForward(nn.Module):
@@ -106,6 +137,13 @@ class Block(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = x + self.attn(self.ln1(x))
         return x + self.ff(self.ln2(x))
+
+    def forward_cached(
+        self, x: torch.Tensor, cache: KVCache | None
+    ) -> tuple[torch.Tensor, KVCache]:
+        out, cache = self.attn.forward_cached(self.ln1(x), cache)
+        x = x + out
+        return x + self.ff(self.ln2(x)), cache
 
 
 class GPT(nn.Module):
@@ -151,6 +189,39 @@ class GPT(nn.Module):
         for block in self.blocks:
             x = block(x)
         return self.ln_f(x)
+
+    def next_logits(self, idx: torch.Tensor) -> torch.Tensor:
+        """Project only the final token's hidden state, returning (B, vocab)."""
+        return self.lm_head(self.hidden(idx)[:, -1])
+
+    @torch.no_grad()
+    def next_logits_cached(
+        self, idx: torch.Tensor, cache: ModelCache | None = None
+    ) -> tuple[torch.Tensor, ModelCache]:
+        """Inference on a prefix or its suffix, without repeating earlier layers.
+
+        The cached prefix and new suffix must fit in the original context.
+        When the caller truncates the context, it must discard the cache and
+        recompute the new window from position zero. Attention to dropped
+        tokens can affect later layers, so evicting their keys alone is not
+        equivalent to recomputing the original sliding-window forward pass.
+        """
+        if self.training:
+            raise ValueError("cached inference requires eval mode")
+        if cache is not None and len(cache) != len(self.blocks):
+            raise ValueError("cache does not match model layers")
+        offset = 0 if cache is None else cache[0][0].size(-2)
+        if not idx.size(1) or offset + idx.size(1) > self.cfg.block_size:
+            raise ValueError("cached sequence must fit within block_size")
+        x = self.wte(idx)
+        updated: list[KVCache] = []
+        for i, layer in enumerate(self.blocks):
+            block = cast(Block, layer)
+            x, layer_cache = block.forward_cached(
+                x, None if cache is None else cache[i]
+            )
+            updated.append(layer_cache)
+        return self.lm_head(self.ln_f(x[:, -1])), tuple(updated)
 
     def forward(
         self,

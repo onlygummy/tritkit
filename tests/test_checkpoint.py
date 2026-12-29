@@ -5,7 +5,7 @@ from safetensors import safe_open
 from tritkit.config import ModelConfig
 from tritkit.data.tokenizer import BPETokenizer
 from tritkit.errors import CheckpointError
-from tritkit.model import GPT
+from tritkit.model import GPT, quantize
 from tritkit.training import checkpoint
 
 TOKENIZER = BPETokenizer.train("abc def\n")
@@ -47,14 +47,47 @@ def test_roundtrip_restores_every_weight(tmp_path):
         assert torch.equal(loaded.model.state_dict()[name], tensor), name
 
 
+@pytest.mark.parametrize("quantized", [False, True])
+def test_checkpoint_loading_does_not_change_another_models_qat(tmp_path, quantized):
+    model, cfg = tiny_model(d_model=128, n_heads=4, n_layers=1)
+    x = torch.randint(0, cfg.vocab_size, (2, cfg.block_size))
+    dense, _ = model(x)
+    quantize.set_qat(model, True)
+    before, _ = model(x)
+    path = write(
+        tmp_path / "ckpt.safetensors",
+        model,
+        cfg,
+        quantized=quantized,
+        ternary_group=128,
+    )
+    loaded = checkpoint.load(path, ternary_group=128)
+    after, _ = model(x)
+
+    assert not torch.allclose(dense, before, atol=1e-4)
+    torch.testing.assert_close(before, after)
+    assert all(
+        module.qat_enabled
+        for module in model.modules()
+        if isinstance(module, quantize.QuantLinear)
+    )
+    assert all(
+        not module.qat_enabled
+        for module in loaded.model.modules()
+        if isinstance(module, quantize.QuantLinear)
+    )
+
+
 def test_header_carries_config_and_metrics(tmp_path):
     model, cfg = tiny_model()
-    path = write(tmp_path / "ckpt.safetensors", model, cfg, step=42, val_loss=0.5)
+    path = write(
+        tmp_path / "ckpt.safetensors", model, cfg, step=42, val_loss=0.500000123456789
+    )
     loaded = checkpoint.load(path)
     assert loaded.model_config == cfg
     assert loaded.tokenizer.to_dict() == TOKENIZER.to_dict()
     assert loaded.step == 42
-    assert loaded.val_loss == 0.5
+    assert loaded.val_loss == 0.500000123456789
     assert checkpoint.metadata(path)["llm.fingerprint"] == "fp"
     assert "max_steps" in checkpoint.metadata(path)["llm.train_config"]
 

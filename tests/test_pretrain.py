@@ -255,7 +255,7 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch, capsys):
         ),
         train=TrainConfig(batch_size=2, effective_batch=2, ternary_group=256),
     )
-    assert calls == [max(1, result.step // 10)] * 3
+    assert calls == [max(1, result.step // 10)] * 4
     assert (
         f"processed during training {result.processed_tokens:,}"
         in capsys.readouterr().out
