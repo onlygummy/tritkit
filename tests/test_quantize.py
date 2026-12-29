@@ -11,7 +11,11 @@ from tritkit.config import ModelConfig
 from tritkit.model import GPT, quantize
 
 CFG = ModelConfig(
-    vocab_size=32, d_model=128, n_heads=4, n_layers=1, block_size=8,
+    vocab_size=32,
+    d_model=128,
+    n_heads=4,
+    n_layers=1,
+    block_size=8,
     dropout=0.0,
 )
 
@@ -41,7 +45,7 @@ def test_trits_survive_packing():
 
 
 def test_five_trits_fit_in_one_byte():
-    assert 3 ** quantize.TRITS_PER_BYTE <= 256
+    assert 3**quantize.TRITS_PER_BYTE <= 256
     assert 3 ** (quantize.TRITS_PER_BYTE + 1) > 256
 
 
@@ -55,7 +59,7 @@ def test_rotation_beats_plain_rounding_when_a_channel_dominates():
 
     blocks = weight.reshape(-1, 128)
     scale = blocks.abs().mean(dim=1, keepdim=True) + 1e-8
-    plain = (torch.clamp(torch.round(blocks / scale), -1, 1) * scale)
+    plain = torch.clamp(torch.round(blocks / scale), -1, 1) * scale
     plain = plain.reshape(weight.shape)
 
     plain_error = (plain - weight).norm() / weight.norm()
@@ -83,8 +87,11 @@ def test_a_narrow_layer_is_left_alone_by_both_paths():
     narrow = torch.randn(16, 32) * 0.02
     assert torch.equal(quantize.fake_quantize(narrow), narrow)
 
-    model = GPT(ModelConfig(vocab_size=16, d_model=32, n_heads=4, n_layers=1,
-                            block_size=8, dropout=0.0))
+    model = GPT(
+        ModelConfig(
+            vocab_size=16, d_model=32, n_heads=4, n_layers=1, block_size=8, dropout=0.0
+        )
+    )
     quantized = quantize.quantize_model(model).tensors
     assert "blocks.0.attn.qkv.weight" not in quantized
     assert "blocks.0.ff.net.2.weight" in quantized
@@ -175,9 +182,7 @@ def test_a_cached_forward_equals_a_freshly_quantized_one():
         layer(x)
         cached = layer(x)
         fresh = quantize.fake_quantize(layer.weight, layer.group)
-        expected = F.linear(
-            x, layer.weight + (fresh - layer.weight).detach()
-        )
+        expected = F.linear(x, layer.weight + (fresh - layer.weight).detach())
     finally:
         quantize.set_qat(False)
 

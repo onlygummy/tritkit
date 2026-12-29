@@ -36,7 +36,8 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
         return summed / total
 
     @staticmethod
-    def backward(ctx, grad_output):
+    def backward(ctx, *grad_outputs):
+        (grad_output,) = grad_outputs
         rows, weight, flat_targets = ctx.saved_tensors
         grad_rows = torch.zeros_like(rows)
         grad_weight = torch.zeros_like(weight)

@@ -28,6 +28,4 @@ def make_optimizer(model, lr: float, weight_decay: float):
 
 def autocast(plan: Plan):
     """bf16 on GPU, fp32 everywhere else. Cheap to call every step."""
-    return torch.autocast(
-        "cuda", dtype=torch.bfloat16, enabled=plan.dtype == "bf16"
-    )
+    return torch.autocast("cuda", dtype=torch.bfloat16, enabled=plan.dtype == "bf16")

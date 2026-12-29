@@ -142,6 +142,7 @@ def pretrain(
             output_dir=output_dir,
         )
 
+    assert outcome.test_loss is not None
     return RunResult(
         mode=chosen,
         output=output_dir,

@@ -7,9 +7,7 @@ import tritkit
 
 
 def _load_example():
-    path = (
-        Path(__file__).resolve().parents[1] / "example" / "generate.py"
-    )
+    path = Path(__file__).resolve().parents[1] / "example" / "generate.py"
     spec = importlib.util.spec_from_file_location("example_generate", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

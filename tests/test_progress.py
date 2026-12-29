@@ -16,8 +16,14 @@ def test_progress_line_shows_step_loss_lr_rate_and_eta():
     clock = FakeClock()
     out = io.StringIO()
     progress = Progress(
-        total=100, start_step=40, tokens_per_step=100, stream=out,
-        enabled=True, color=False, refresh=0, clock=clock,
+        total=100,
+        start_step=40,
+        tokens_per_step=100,
+        stream=out,
+        enabled=True,
+        color=False,
+        refresh=0,
+        clock=clock,
     )
     progress.start()
     clock.now = 2.0
@@ -37,19 +43,27 @@ def test_progress_line_shows_step_loss_lr_rate_and_eta():
 def test_spinner_advances_between_renders():
     out = io.StringIO()
     progress = Progress(
-        total=10, stream=out, enabled=True, color=False, refresh=0,
+        total=10,
+        stream=out,
+        enabled=True,
+        color=False,
+        refresh=0,
     )
     progress.start()
     first = out.getvalue()
     progress.update(1, 1.0, 1e-3)
-    second = out.getvalue()[len(first):]
+    second = out.getvalue()[len(first) :]
     assert first.startswith("\r|")
     assert second.startswith("\r/")
 
 
 def test_progress_eta_and_rate_are_unknown_before_any_step():
     progress = Progress(
-        total=10, stream=io.StringIO(), enabled=True, color=False, refresh=0,
+        total=10,
+        stream=io.StringIO(),
+        enabled=True,
+        color=False,
+        refresh=0,
     )
     assert progress.eta_seconds() is None
     assert progress.tokens_per_second() is None
@@ -60,7 +74,11 @@ def test_progress_eta_and_rate_are_unknown_before_any_step():
 def test_paused_clears_the_line_with_spaces():
     out = io.StringIO()
     progress = Progress(
-        total=10, stream=out, enabled=True, color=False, refresh=0,
+        total=10,
+        stream=out,
+        enabled=True,
+        color=False,
+        refresh=0,
     )
     progress.start()
     progress.update(1, 1.0, 1e-3)
@@ -76,7 +94,11 @@ def test_paused_clears_the_line_with_spaces():
 def test_stop_clears_the_line_and_is_idempotent():
     out = io.StringIO()
     progress = Progress(
-        total=10, stream=out, enabled=True, color=False, refresh=0,
+        total=10,
+        stream=out,
+        enabled=True,
+        color=False,
+        refresh=0,
     )
     progress.start()
     progress.stop()
@@ -89,7 +111,10 @@ def test_stop_clears_the_line_and_is_idempotent():
 def test_disabled_progress_writes_nothing():
     out = io.StringIO()
     progress = Progress(
-        total=10, stream=out, enabled=False, refresh=0,
+        total=10,
+        stream=out,
+        enabled=False,
+        refresh=0,
     )
     with progress:
         progress.update(5, 1.0, 1e-3)
@@ -111,7 +136,11 @@ def test_progress_auto_disables_when_stderr_is_not_a_tty(monkeypatch):
 def test_color_adds_ansi_only_when_requested():
     out = io.StringIO()
     progress = Progress(
-        total=10, stream=out, enabled=True, color=True, refresh=0,
+        total=10,
+        stream=out,
+        enabled=True,
+        color=True,
+        refresh=0,
     )
     progress.start()
     progress.stop(clear=False)

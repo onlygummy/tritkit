@@ -37,8 +37,9 @@ def is_tty(stream: TextIO | None = None) -> bool:
         return False
 
 
-def supports_color(stream: TextIO | None = None,
-                   env: dict[str, str] | None = None) -> bool:
+def supports_color(
+    stream: TextIO | None = None, env: dict[str, str] | None = None
+) -> bool:
     """Best-effort colour detection that respects NO_COLOR and dumb terms."""
     target = sys.stderr if stream is None else stream
     if not is_tty(target):
@@ -201,13 +202,15 @@ class Progress:
             rate_text = f"{rate:.0f} tok/s"
         eta = self.eta_seconds()
         eta_text = "--:--" if eta is None else format_duration(eta)
-        return " | ".join((
-            f"{frame} {self.step:>4}/{self.total} [{bar}] {percent:>3}%",
-            f"loss {loss}",
-            f"lr {lr}",
-            rate_text,
-            f"ETA {eta_text}",
-        ))
+        return " | ".join(
+            (
+                f"{frame} {self.step:>4}/{self.total} [{bar}] {percent:>3}%",
+                f"loss {loss}",
+                f"lr {lr}",
+                rate_text,
+                f"ETA {eta_text}",
+            )
+        )
 
     def _tick(self) -> None:
         while not self._stop_event.wait(self._refresh):

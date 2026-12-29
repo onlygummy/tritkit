@@ -35,6 +35,7 @@ tritkit = "tritkit.cli:main"
 dev = [
     "pytest>=8.3",
     "ruff>=0.17.8",
+    "ty>=1.5.0",
 ]
 
 [build-system]

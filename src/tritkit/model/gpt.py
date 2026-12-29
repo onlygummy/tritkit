@@ -24,8 +24,10 @@ ROPE_BASE = 10000.0
 class Rotary(nn.Module):
     """Rotary position embedding, precomputed up to `max_len`."""
 
-    def __init__(self, head_dim: int, max_len: int,
-                 base: float = ROPE_BASE) -> None:
+    cos: torch.Tensor
+    sin: torch.Tensor
+
+    def __init__(self, head_dim: int, max_len: int, base: float = ROPE_BASE) -> None:
         super().__init__()
         angles = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
         positions = torch.arange(max_len).float()
@@ -44,41 +46,33 @@ class Rotary(nn.Module):
         cos = self.cos[:seq_len].view(1, 1, seq_len, -1)
         sin = self.sin[:seq_len].view(1, 1, seq_len, -1)
         even, odd = x[..., 0::2], x[..., 1::2]
-        rotated = torch.stack((even * cos - odd * sin, even * sin + odd * cos),
-                              dim=-1)
+        rotated = torch.stack((even * cos - odd * sin, even * sin + odd * cos), dim=-1)
         return rotated.flatten(-2)
 
 
 class CausalSelfAttention(nn.Module):
     """Tokens look backwards only, so the model cannot read the future."""
 
-    def __init__(self, cfg: ModelConfig,
-                 group: int = DEFAULT_TERNARY_GROUP) -> None:
+    def __init__(self, cfg: ModelConfig, group: int = DEFAULT_TERNARY_GROUP) -> None:
         super().__init__()
         self.n_heads = cfg.n_heads
         self.head_dim = cfg.d_model // cfg.n_heads
         # One projection for q, k and v: three smaller matmuls become one.
-        self.qkv = QuantLinear(cfg.d_model, 3 * cfg.d_model, bias=False,
-                               group=group)
-        self.proj = QuantLinear(cfg.d_model, cfg.d_model, bias=False,
-                                group=group)
+        self.qkv = QuantLinear(cfg.d_model, 3 * cfg.d_model, bias=False, group=group)
+        self.proj = QuantLinear(cfg.d_model, cfg.d_model, bias=False, group=group)
         self.dropout = nn.Dropout(cfg.dropout)
         self.rotary = Rotary(self.head_dim, cfg.block_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         batch, seq_len, d_model = x.shape
-        qkv = self.qkv(x).reshape(
-            batch, seq_len, 3, self.n_heads, self.head_dim
-        )
+        qkv = self.qkv(x).reshape(batch, seq_len, 3, self.n_heads, self.head_dim)
         q, k, v = (t.transpose(1, 2) for t in qkv.unbind(dim=2))
 
         q = self.rotary(q)
         k = self.rotary(k)
 
         dropout = self.dropout.p if self.training else 0.0
-        out = F.scaled_dot_product_attention(
-            q, k, v, dropout_p=dropout, is_causal=True
-        )
+        out = F.scaled_dot_product_attention(q, k, v, dropout_p=dropout, is_causal=True)
         out = out.transpose(1, 2).reshape(batch, seq_len, d_model)
         return self.proj(out)
 
@@ -86,8 +80,7 @@ class CausalSelfAttention(nn.Module):
 class FeedForward(nn.Module):
     """Where the model stores what it learned; attention only routes it."""
 
-    def __init__(self, cfg: ModelConfig,
-                 group: int = DEFAULT_TERNARY_GROUP) -> None:
+    def __init__(self, cfg: ModelConfig, group: int = DEFAULT_TERNARY_GROUP) -> None:
         super().__init__()
         self.net = nn.Sequential(
             QuantLinear(cfg.d_model, 4 * cfg.d_model, group=group),
@@ -103,8 +96,7 @@ class FeedForward(nn.Module):
 class Block(nn.Module):
     """Pre-norm residual: normalise the input, add the result to the stream."""
 
-    def __init__(self, cfg: ModelConfig,
-                 group: int = DEFAULT_TERNARY_GROUP) -> None:
+    def __init__(self, cfg: ModelConfig, group: int = DEFAULT_TERNARY_GROUP) -> None:
         super().__init__()
         self.attn = CausalSelfAttention(cfg, group)
         self.ff = FeedForward(cfg, group)
@@ -119,8 +111,9 @@ class Block(nn.Module):
 class GPT(nn.Module):
     """The causal language model, one stack of blocks and a tied head."""
 
-    def __init__(self, cfg: ModelConfig,
-                 ternary_group: int = DEFAULT_TERNARY_GROUP) -> None:
+    def __init__(
+        self, cfg: ModelConfig, ternary_group: int = DEFAULT_TERNARY_GROUP
+    ) -> None:
         super().__init__()
         self.cfg = cfg
         self.ternary_group = ternary_group
