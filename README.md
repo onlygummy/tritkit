@@ -26,26 +26,33 @@ TQ1_0 GGUF in llama.cpp.
 
 ## Quickstart
 
-Use Python 3.12 or newer. Install the preview described on this branch:
+Install TritKit with Python 3.12 or newer.
 
 ```sh
-pip install git+https://github.com/onlygummy/tritkit.git@corpus-derived-training
+pip install tritkit==0.0.3
 ```
 
 ```python
 from tritkit import pretrain
 
-run = pretrain("aisingapore/WangchanLION-Curated")
+run = pretrain(
+    "aisingapore/WangchanLION-Curated",
+    tokens=1_000_000,
+)
 print(run.gguf_path)
 ```
 
-This example streams Thai text and trains the default `nano` model. Review the
+This example streams Thai text and trains the default `nano` model with a
+1,000,000-token budget. Review the
 dataset terms before using it. The training log shows the chosen device,
 precision and batch plan.
 
 For a short test, open the Colab notebook or run `uv run python example/pretrain.py`
 from a checkout. Both use the small synthetic Thai file in `example/smoke-corpus.txt`.
 The notebook includes **Run Ask** and a separate **Download GGUF** cell.
+
+To try the updates on this branch, install the preview using
+`pip install git+https://github.com/onlygummy/tritkit.git@corpus-derived-training`.
 
 ## Bring your own data
 
