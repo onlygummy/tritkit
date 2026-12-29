@@ -5,7 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
+  UV_CONCURRENT_DOWNLOADS: "4"
   PYTHONUTF8: "1"
 
 permissions:
@@ -28,7 +33,15 @@ jobs:
         with:
           enable-cache: false
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --locked --extra export
+      - name: Install locked dependencies
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            timeout 180 uv sync --locked --extra export || uv sync --locked --extra export
+          else
+            uv sync --locked --extra export
+          fi
       - run: uv run --no-sync python -m pytest -q
       - run: uv build
 
@@ -43,7 +56,15 @@ jobs:
         with:
           enable-cache: false
           python-version: "3.14"
-      - run: uv sync --locked --extra export
+      - name: Install locked dependencies
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            timeout 180 uv sync --locked --extra export || uv sync --locked --extra export
+          else
+            uv sync --locked --extra export
+          fi
       - run: uv run --no-sync ruff check
       - run: uv run --no-sync ruff format --check
       - run: uv run --no-sync ty check src
