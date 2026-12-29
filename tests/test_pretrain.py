@@ -23,7 +23,8 @@ def test_pretrain_local(tmp_path, kind):
     else:
         pq.write_table(pa.Table.from_pylist(rows()), path)
     result = pretrain(
-        DatasetConfig(path, corpus_tokens=64),
+        path,
+        tokens=17,
         output=tmp_path / "out",
         cache_dir=tmp_path / "cache",
         model=ModelConfig(
@@ -34,7 +35,8 @@ def test_pretrain_local(tmp_path, kind):
         ),
         export=(),
     )
-    assert result.step == (result.train_tokens + 15) // 16
+    assert result.step == 2
+    assert result.train_tokens > result.processed_tokens
     assert result.processed_tokens == result.step * 16
     assert result.checkpoint.exists()
     assert result.test_tokens > 0
@@ -113,13 +115,14 @@ def test_text_cache_and_native_export(tmp_path):
 
     path = tmp_path / "docs.txt"
     path.write_text("\n".join(row["text"] for row in rows()))
-    source = DatasetConfig(path, corpus_tokens=64)
+    source = DatasetConfig(path)
     cfg = ModelConfig(d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300)
     train = TrainConfig(
         effective_batch=2, batch_size=2, ternary_group=256, eval_batches=1
     )
     result = pretrain(
         source,
+        tokens=16,
         model=cfg,
         train=train,
         output=tmp_path / "out",
@@ -128,9 +131,23 @@ def test_text_cache_and_native_export(tmp_path):
     )
     assert result.test_loss > 0
     assert (
-        prepare(source, tmp_path / "cache", 300, 100000, 8, train.seed)[0]
+        prepare(source, tmp_path / "cache", 300, 1_000_000, 8, train.seed)[0]
         == result.cache_dir
     )
+    longer = pretrain(
+        source,
+        tokens=31,
+        model=cfg,
+        train=train,
+        output=tmp_path / "longer",
+        cache_dir=tmp_path / "cache",
+        export=(),
+    )
+    assert longer.cache_dir == result.cache_dir
+    assert longer.train_tokens == result.train_tokens
+    assert longer.processed_tokens == 32
+    assert result.processed_tokens == 16
+
     a = load(result.checkpoint)
     import numpy as np
     from gguf import GGMLQuantizationType, GGUFReader, quants
@@ -176,6 +193,9 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch, capsys):
         return original(model, data, model_cfg, cfg, *args)
 
     monkeypatch.setattr(engine, "evaluate", observe)
+    from importlib import import_module
+
+    monkeypatch.setattr(import_module("tritkit.pretrain"), "DEFAULT_CORPUS_TOKENS", 64)
     monkeypatch.chdir(tmp_path)
     data = tmp_path / "documents"
     data.mkdir()
@@ -183,7 +203,7 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch, capsys):
     (data / "first.txt").write_text("\n".join(row["text"] for row in corpus[:5]))
     (data / "second.jsonl").write_text("\n".join(map(json.dumps, corpus[5:])))
     result = pretrain(
-        DatasetConfig("./documents", corpus_tokens=64),
+        "./documents",
         model=ModelConfig(
             d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300
         ),
@@ -199,3 +219,11 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch, capsys):
     assert result.output.parent == tmp_path / "runs"
     assert result.gguf_path == result.output / "checkpoint.ternary.gguf"
     assert result.gguf_path.is_file()
+
+
+@pytest.mark.parametrize("tokens", [0, -1, True, 1.5, "100"])
+def test_invalid_training_token_budget(tokens):
+    from tritkit import ConfigError
+
+    with pytest.raises(ConfigError, match="tokens must be a positive integer"):
+        pretrain("org/data", tokens=tokens)

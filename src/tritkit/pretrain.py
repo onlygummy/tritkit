@@ -46,6 +46,7 @@ class RunResult:
 def pretrain(
     dataset: str | Path | DatasetConfig,
     *,
+    tokens: int | None = None,
     parameters: int | str | None = None,
     model: str | ModelConfig | None = None,
     train: TrainConfig | None = None,
@@ -55,6 +56,8 @@ def pretrain(
 ) -> RunResult:
     """Pretrain on a local corpus or Hub ID and export a ternary GGUF."""
 
+    if tokens is not None and (type(tokens) is not int or tokens < 1):
+        raise ConfigError("tokens must be a positive integer")
     model, train = training_plan(model, parameters, train)
     if not 259 <= model.vocab_size <= 65536:
         raise ConfigError("byte BPE requires vocab_size between 259 and 65536")
@@ -91,7 +94,8 @@ def pretrain(
         raise DataError(f"Cannot prepare {source.source}: {exc}") from exc
     counts, records = info["tokens"], info["records"]
     update = train.effective_batch * model.block_size
-    steps = (counts["train"] + update - 1) // update
+    training_tokens = counts["train"] if tokens is None else tokens
+    steps = (training_tokens + update - 1) // update
     cfg = replace(
         cfg,
         train=replace(
@@ -169,7 +173,8 @@ def pretrain(
     processed_tokens = outcome.step * update
     print(
         f"Token totals | train corpus {counts['train']:,} | validation {counts['val']:,} "
-        f"| test {counts['test']:,} | processed during training {processed_tokens:,}"
+        f"| test {counts['test']:,} | processed during training {processed_tokens:,} "
+        f"across {outcome.step:,} updates"
     )
     assert outcome.test_loss is not None
     return RunResult(

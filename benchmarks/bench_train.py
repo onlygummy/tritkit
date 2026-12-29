@@ -6,7 +6,7 @@ its result under benchmarks/results/bench-<timestamp>.json; both are
 gitignored and stay local.
 
 Usage:
-    uv run python benchmarks/bench_train.py --corpus-tokens 819200
+    uv run python benchmarks/bench_train.py --tokens 819200
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def parse_args() -> argparse.Namespace:
         description="Measure tritkit training time and process RAM."
     )
     parser.add_argument("--data", type=Path, default=Path("data"))
-    parser.add_argument("--corpus-tokens", type=int, default=819200)
+    parser.add_argument("--tokens", type=int, default=819200)
     parser.add_argument("--effective-batch", type=int, default=32)
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--n-layers", type=int, default=4)
@@ -114,7 +114,7 @@ def result_payload(
         "wall_seconds": round(wall_seconds, 3),
         "rss_min_mb": round(sampler.min_mb, 1),
         "rss_max_mb": round(sampler.max_mb, 1),
-        "corpus_token_target": args.corpus_tokens,
+        "requested_training_tokens": args.tokens,
         "model": asdict(config.model),
         "effective_batch": args.effective_batch,
         "error": error,
@@ -151,7 +151,8 @@ def main() -> int:
     error = None
     try:
         result = tritkit.pretrain(
-            tritkit.DatasetConfig(args.data, corpus_tokens=args.corpus_tokens),
+            args.data,
+            tokens=args.tokens,
             model=config.model,
             train=config.train,
             output=config.output,

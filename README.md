@@ -10,7 +10,7 @@ TQ1_0 GGUF in llama.cpp.
 
 - **Python-first pretraining.** Start from a Hugging Face dataset, a local
   TXT, JSONL or Parquet file, or a directory of files with `pretrain()`.
-  TritKit counts the prepared train tokens, schedules optimizer updates and
+  TritKit counts the prepared train tokens, automatically schedules optimizer updates and
   reports both corpus tokens and processed training tokens.
 - **Automatic hardware and memory management.** TritKit checks CUDA and free
   VRAM before choosing a device. On CUDA it uses BF16 when supported and
@@ -72,19 +72,25 @@ run = pretrain(
 
 ## Control training
 
-TritKit counts the train corpus tokens after tokenization and rounds up to
-a whole number of optimizer updates. Each update processes
-`effective_batch * block_size` tokens. Since the trainer samples random
-windows, some tokens may repeat. The final summary reports corpus tokens
-and processed training tokens separately. In Python, read
+By default TritKit uses the prepared train corpus token count as the training
+budget. To run a shorter or longer experiment on the same corpus, pass `tokens`.
+
+```python
+run = pretrain("aisingapore/WangchanLION-Curated", tokens=10_000_000)
+```
+
+The budget rounds up to a whole optimizer update. Each update processes
+`effective_batch * block_size` tokens. The trainer samples random windows
+and may revisit the same tokens. The final summary reports corpus tokens,
+optimizer updates and tokens processed during training. In Python, read
 `run.train_tokens` and `run.processed_tokens`.
 
 Corpus preparation independently targets 1,000,000 train tokens by default.
 It normalizes and deduplicates documents, assigns train, validation and test
 splits, and fits the tokenizer on training text. Preparation may stop below
 the target when the source runs out or read further to fill the held-out
-splits. Change the corpus target with `DatasetConfig(corpus_tokens=...)`.
-Pin the Hugging Face revision to prepare the same data across runs. Prepared token shards are
+splits. Changing `tokens` leaves the preparation target unchanged. Pin the
+Hugging Face revision to prepare the same data across runs. Prepared token shards are
 cached under `.cache/tritkit/` by default.
 
 Use `estimate()` to compare models before training.
