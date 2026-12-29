@@ -196,3 +196,20 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
     assert result.output.parent == tmp_path / "runs"
     assert result.gguf_path == result.output / "checkpoint.ternary.gguf"
     assert result.gguf_path.is_file()
+
+
+def test_training_budget_does_not_change_default_corpus_target(tmp_path, monkeypatch):
+    from importlib import import_module
+
+    pretraining = import_module("tritkit.pretrain")
+    targets = []
+
+    def observe(config, root, vocab, target, block, seed):
+        targets.append(target)
+        raise DataError("stop after observing the corpus target")
+
+    monkeypatch.setattr(pretraining, "prepare", observe)
+    for budget in (100_000, 2_000_000):
+        with pytest.raises(DataError, match="stop after observing"):
+            pretrain("org/data", tokens=budget, cache_dir=tmp_path)
+    assert targets == [1_000_000, 1_000_000]

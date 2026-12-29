@@ -1,13 +1,12 @@
-# tritkit 0.0.2
+# tritkit 0.0.3
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/standard-ternary-gguf/colab/pretraining.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.3/colab/pretraining.ipynb)
 Pretrain small ternary causal language models from scratch and generate text.
 Pretraining uses next-token prediction on raw documents.
 
 ## Quickstart
 
-Use Python 3.12 or newer. From a checkout, run `uv sync --locked` and
-`uv run python example/pretrain.py`, or install the checkout with `pip install .`.
+Use Python 3.12 or newer. Install with `pip install tritkit==0.0.3`.
 
 ```python
 from tritkit import pretrain
@@ -94,18 +93,15 @@ run = pretrain(
 )
 ```
 
-### Tokens and epochs
+### Training tokens
 
 `tokens` sets how many tokens the optimizer processes, including repeats.
-TritKit samples random windows from the prepared training corpus. The
-approximate epoch count in the log divides processed tokens by corpus tokens.
-An epoch with guaranteed coverage would require visiting every training
-window once per pass.
+TritKit samples random windows from the prepared training corpus.
+The log reports corpus tokens, update count and training tokens separately.
 
 With the default effective batch of 32 and context of 256, one update
-processes 8,192 tokens. A budget of 1,000,000 rounds up to 123 updates.
-For comparisons using a fixed corpus, set `DatasetConfig.corpus_tokens`
-and pin the Hub revision before varying the training budget.
+processes 8,192 tokens. A budget of 1,000,000 rounds up to 123 updates
+and 1,007,616 training tokens.
 
 The token budget replaces `TrainConfig.max_steps`. Each update processes
 `effective_batch * block_size` tokens. The budget rounds up to a full update
@@ -128,11 +124,11 @@ automatically. Pass a specific output directory if you intend to resume the same
   fitting and held-out splits. After training, `result.test_loss` averages sampled test windows using a separate seed. The test split never selects checkpoints.
 - `.cache/tritkit/` holds checksummed uint16 shards, tokenizer and manifest.
   The cache key includes input hashes or Hub revision, preprocessing options,
-  seed, vocabulary and context. Larger budgets reuse compatible cached
-  corpora when enough tokens are present or the stream was exhausted.
-  A changed BPE training sample or more required documents can trigger a rebuild.
-  Set `DatasetConfig(source, corpus_tokens=1_000_000)` or `--corpus-tokens 1M`
-  to keep the preparation target fixed across training budgets.
+  seed, vocabulary and context. Preparation targets 1,000,000 train corpus
+  tokens by default, independently of `pretrain(tokens=...)`. The source can
+  be smaller or preparation may read further to fill the held-out splits.
+  Set `DatasetConfig(source, corpus_tokens=...)` to change the preparation
+  target, and pin the Hub revision for reproducible comparisons.
   Use `cache_dir=` to choose another writable directory. Deduplication
   uses a temporary SQLite index and requires writable temporary storage.
 - The output includes `tokenizer.json`, `checkpoint.safetensors`,

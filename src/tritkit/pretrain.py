@@ -13,6 +13,11 @@ from .presets import estimate
 from .training import resources
 from .training.identity import fingerprint
 
+nDEFAULT_CORPUS_TOKENS = 1_000_000
+
+
+DEFAULT_CORPUS_TOKENS = 1_000_000
+
 
 @dataclass(frozen=True)
 class RunResult:
@@ -94,7 +99,7 @@ def pretrain(
             source,
             Path(cache_dir),
             model.vocab_size,
-            tokens,
+            DEFAULT_CORPUS_TOKENS,
             model.block_size,
             train.seed,
         )
@@ -110,7 +115,9 @@ def pretrain(
     checkpoint = cfg.output / "checkpoint.safetensors"
     tokenizer_path = cfg.output / "tokenizer.json"
     tokenizer = BPETokenizer.load(folder / "tokenizer.json")
-    print(f"pretraining: {steps} updates × {update} tokens | corpus {counts}")
+    print(
+        f"pretraining: {steps:,} updates × {update:,} tokens = {steps * update:,} training tokens | corpus {counts}"
+    )
     chosen = "pretraining"
     corpus_sha = f"{digest(folder / 'manifest.json')}:{tokens}"
     output_dir = cfg.output
