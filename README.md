@@ -4,7 +4,7 @@ TritKit pretrains small ternary language models from scratch through a Python
 API. Train from a local corpus or a Hugging Face dataset, then open the exported
 TQ1_0 GGUF in llama.cpp.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/corpus-derived-training/colab/pretraining.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb)
 
 ## Features
 
@@ -29,7 +29,7 @@ TQ1_0 GGUF in llama.cpp.
 Install TritKit with Python 3.12 or newer.
 
 ```sh
-pip install tritkit==0.0.3
+pip install tritkit==0.0.4
 ```
 
 ```python
@@ -50,9 +50,6 @@ precision and batch plan.
 For a short test, open the Colab notebook or run `uv run python example/pretrain.py`
 from a checkout. Both use the small synthetic Thai file in `example/smoke-corpus.txt`.
 The notebook includes **Run Ask** and a separate **Download GGUF** cell.
-
-To try the updates on this branch, install the preview using
-`pip install git+https://github.com/onlygummy/tritkit.git@corpus-derived-training`.
 
 ## Bring your own data
 
