@@ -28,6 +28,24 @@ PRESETS = MappingProxyType(
 
 @dataclass(frozen=True)
 class Estimate:
+    """Analytical model-size estimate, using the target vocabulary.
+
+    Attributes:
+        model: The selected model configuration.
+        parameters: Total parameter count.
+        embeddings: Token embedding parameter count.
+        attention: Attention projection parameter count.
+        feed_forward: Feed-forward parameter count.
+        normalization: Normalization parameter count.
+        ternary_parameters: Parameters in projections eligible for ternary QAT.
+        float_parameters: Remaining parameters.
+        checkpoint_payload_bytes: Estimated quantized tensor payload in bytes,
+            excluding file metadata.
+        training_base_bytes: Estimated training base storage, excluding
+            activations and allocator overhead.
+        suggested_tokens: Heuristic token budget, not a quality guarantee.
+    """
+
     model: ModelConfig
     parameters: int
     embeddings: int
@@ -68,7 +86,20 @@ def estimate(
     parameters: int | str | None = None,
     train: TrainConfig | None = None,
 ) -> Estimate:
-    """Estimate using the target vocabulary. Training uses the fitted vocabulary."""
+    """Estimate using the target vocabulary. Training uses the fitted vocabulary.
+
+    Args:
+        model: Preset or custom model configuration; defaults to nano.
+        parameters: Optional parameter budget such as "10M"; mutually
+            exclusive with model.
+        train: Optional training settings used to determine ternary grouping.
+
+    Returns:
+        Parameter counts, storage estimates and a suggested token budget.
+
+    Raises:
+        ConfigError: Invalid preset, parameter budget or model shape.
+    """
     if parameters is not None:
         if model is not None:
             raise ConfigError("Choose either model or parameters")

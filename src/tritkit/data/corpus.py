@@ -51,6 +51,20 @@ def noise_reason(text: str) -> str | None:
 
 @dataclass(frozen=True)
 class DatasetConfig:
+    """A local document source or streamed Hugging Face dataset.
+
+    Attributes:
+        source: Local TXT, JSONL, Parquet file, directory, or Hub dataset ID.
+        split: Hub split to stream (local files ignore this).
+        text_field: Custom text column; defaults to text or content.
+        revision: Optional Hub revision pin for reproducibility.
+        thai: Enable the optional Thai text heuristic.
+        corpus_tokens: Prepared train-token target, independent of the
+            processed training budget. None uses one million tokens.
+        quality_filter: Conservative corruption rejection or audit-only mode.
+            Normalization and exact deduplication always apply.
+    """
+
     source: str | Path
     split: str = "train"
     text_field: str | None = None

@@ -24,7 +24,7 @@ class CheckpointError(TritkitError, RuntimeError):
 
 
 class ExportError(TritkitError, RuntimeError):
-    """An export to GGUF or ONNX failed."""
+    """An export to GGUF failed."""
 
 
 class OutOfMemoryError(TritkitError, RuntimeError):

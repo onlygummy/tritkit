@@ -4,6 +4,8 @@ TritKit pretrains small ternary language models from scratch through a Python
 API. Train from a local corpus or a Hugging Face dataset, then open the exported
 TQ1_0 GGUF in llama.cpp.
 
+[Python documentation](https://onlygummy.github.io/tritkit/) (development) · [API source](src/tritkit)
+
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb) (release) · [Development notebook](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining-dev.ipynb)
 
 ## Features
