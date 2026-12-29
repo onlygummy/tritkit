@@ -13,7 +13,6 @@ from .presets import estimate
 from .training import resources
 from .training.identity import fingerprint
 
-
 DEFAULT_CORPUS_TOKENS = 1_000_000
 
 
