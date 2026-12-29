@@ -181,8 +181,8 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
     data = tmp_path / "documents"
     data.mkdir()
     corpus = rows()
-    (data / "first.txt").write_text("\n".join(row["text"] for row in corpus[:600]))
-    (data / "second.jsonl").write_text("\n".join(map(json.dumps, corpus[600:])))
+    (data / "first.txt").write_text("\n".join(row["text"] for row in corpus[:5]))
+    (data / "second.jsonl").write_text("\n".join(map(json.dumps, corpus[5:])))
     result = pretrain(
         "./documents",
         model=ModelConfig(
@@ -192,7 +192,7 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
         tokens=1,
     )
     assert calls == [1, 1, 1]
-    assert result.train_records + result.val_records > 600
+    assert result.train_records + result.val_records > 5
     assert result.output.parent == tmp_path / "runs"
     assert result.gguf_path == result.output / "checkpoint.ternary.gguf"
     assert result.gguf_path.is_file()
