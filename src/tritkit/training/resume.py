@@ -67,8 +67,12 @@ def save(
     tensors: dict[str, torch.Tensor] = {
         schema.TORCH_RNG: torch.get_rng_state(),
     }
+    device = next(model.parameters()).device
+    if device.type == "cuda":
+        tensors["rng.cuda"] = torch.cuda.get_rng_state(device)
     scalars: dict[str, object] = {}
     for name, parameter in model.named_parameters():
+        tensors[f"master.{name}"] = parameter.detach().cpu().contiguous()
         state = optimizer.state.get(parameter)
         if not state:
             continue
@@ -133,8 +137,7 @@ def load(
 
     Everything is parsed before anything is applied, so a file that opens and
     then fails leaves the optimizer untouched and "start fresh" really is
-    fresh. A missing, corrupt or mismatched file is never an error: the run
-    starts from step 0 instead.
+    fresh. The caller decides how to handle an unusable file.
     """
     path = Path(path)
     if not path.exists():
@@ -158,8 +161,17 @@ def load(
             torch_state = handle.get_tensor(schema.TORCH_RNG)
 
             keys = set(handle.keys())
+            device = next(model.parameters()).device
+            if (device.type == "cuda") != ("rng.cuda" in keys):
+                return None
+            cuda_state = handle.get_tensor("rng.cuda") if "rng.cuda" in keys else None
+            masters = []
             saved = []
             for name, parameter in model.named_parameters():
+                weight = handle.get_tensor(f"master.{name}")
+                if weight.shape != parameter.shape or weight.dtype != parameter.dtype:
+                    return None
+                masters.append((parameter, weight.to(parameter.device)))
                 for slot in SLOTS:
                     key = f"{slot}.{name}"
                     if key in keys:
@@ -167,12 +179,19 @@ def load(
                             (
                                 parameter,
                                 slot,
-                                handle.get_tensor(key).clone().to(parameter.device),
+                                handle.get_tensor(key)
+                                .clone()
+                                .to("cpu" if slot == "step" else parameter.device),
                             )
                         )
 
             # Past this point nothing can fail quietly: every field parsed.
             torch.set_rng_state(torch_state)
+            if cuda_state is not None:
+                torch.cuda.set_rng_state(cuda_state, device)
+            with torch.no_grad():
+                for parameter, weight in masters:
+                    parameter.copy_(weight)
             for parameter, slot, value in saved:
                 optimizer.state.setdefault(parameter, {})[slot] = value
             by_name = dict(model.named_parameters())

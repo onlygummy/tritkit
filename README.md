@@ -1,5 +1,6 @@
-# tritkit 0.0.1
+# tritkit 0.0.2
 
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining.ipynb)
 Pretrain small ternary causal language models from scratch and generate text.
 The CLI has three commands, `estimate`, `pretrain` and `generate`. Pretraining always uses
 next-token prediction on raw documents, even when other columns are present.
@@ -174,3 +175,15 @@ refresh uv.lock and merge after CI passes. Push a matching tag such as
 version, runs tests, builds the wheel and source distribution, publishes
 both to PyPI via OIDC and attaches them to a GitHub Release. Alpha, beta
 and release candidate tags create GitHub prereleases.
+
+### Resuming in Colab
+
+The notebook runs a short nano smoke test. Enable its Drive option to keep
+token caches and run files across sessions. Rerun with the same run name,
+dataset revision, device type and training budget to resume an interrupted
+run. If an interruption occurs during an optimizer update, training resumes
+from the latest saved checkpoint. If none exists, use a new run directory.
+
+Version 0.0.2 records full-precision master weights alongside optimizer and
+RNG state. Start a new run when migrating from 0.0.1. Use a new run directory
+for a different token budget or after a completed run.
