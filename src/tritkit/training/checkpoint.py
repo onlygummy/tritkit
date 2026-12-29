@@ -131,13 +131,11 @@ def load(
 ) -> Checkpoint:
     """Rebuild the model from the header, then load the tensors into it."""
     path = Path(path)
-    reader = None
-    if path.suffix == ".gguf":
-        from ..native import open_ternary, restore
-
-        reader, meta = open_ternary(path)
-    else:
-        meta = metadata(path)
+    if path.suffix.lower() == ".gguf":
+        raise CheckpointError(
+            "Use llama.cpp for GGUF inference, or pass a TritKit safetensors checkpoint."
+        )
+    meta = metadata(path)
     try:
         schema.check_version(meta)
         if meta.get(schema.MODE) != "pretraining":
@@ -164,10 +162,7 @@ def load(
                 f"not {ternary_group}"
             )
         model = GPT(model_config, ternary_group=stored_group)
-        if reader is None:
-            _load_ternary(model, path, stored_group)
-        else:
-            restore(model, reader, stored_group)
+        _load_ternary(model, path, stored_group)
     else:
         group = ternary_group or DEFAULT_TERNARY_GROUP
         model = GPT(model_config, ternary_group=group)

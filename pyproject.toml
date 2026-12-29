@@ -23,10 +23,6 @@ dependencies = [
 [project.urls]
 Repository = "https://github.com/onlygummy/tritkit"
 
-[project.optional-dependencies]
-export = [
-    "onnx>=1.17",
-]
 
 [project.scripts]
 tritkit = "tritkit.cli:main"

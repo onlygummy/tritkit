@@ -16,7 +16,7 @@ RNG_EVAL = "llm.rng.eval"
 OPTIMIZER_SCALARS = "llm.optimizer.scalars"
 TORCH_RNG = "rng.torch"
 
-CURRENT_FORMAT = "2"
+CURRENT_FORMAT = "3"
 
 
 def check_version(meta: dict[str, str]) -> None:

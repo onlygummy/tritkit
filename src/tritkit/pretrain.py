@@ -64,6 +64,10 @@ def pretrain(
         ),
     )
     cfg = Config(model=model, train=train, output=Path(output), export=export)
+    if cfg.export and (model.d_model % 256 or train.ternary_group != 256):
+        raise ConfigError(
+            "TQ1_0 export needs a width divisible by 256 and ternary_group=256"
+        )
     cpu = resources.probe_cpu()
     resources.apply_env(
         resources.plan_for(

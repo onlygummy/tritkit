@@ -107,7 +107,6 @@ def test_windows_cross_shards(tmp_path, monkeypatch):
 
 
 def test_text_cache_and_native_export(tmp_path):
-    import torch
 
     from tritkit import estimate
     from tritkit.training.checkpoint import load
@@ -115,9 +114,9 @@ def test_text_cache_and_native_export(tmp_path):
     path = tmp_path / "docs.txt"
     path.write_text("\n".join(row["text"] for row in rows()))
     source = DatasetConfig(path, corpus_tokens=5000)
-    cfg = ModelConfig(d_model=16, n_heads=2, n_layers=1, block_size=8, vocab_size=300)
+    cfg = ModelConfig(d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300)
     train = TrainConfig(
-        effective_batch=2, batch_size=2, ternary_group=16, eval_batches=1
+        effective_batch=2, batch_size=2, ternary_group=256, eval_batches=1
     )
     result = pretrain(
         source,
@@ -134,10 +133,27 @@ def test_text_cache_and_native_export(tmp_path):
         == result.cache_dir
     )
     a = load(result.checkpoint)
-    b = load(result.exports["ternary"])
-    assert a.tokenizer.encode("ไทย") == b.tokenizer.encode("ไทย")
-    for x, y in zip(a.model.parameters(), b.model.parameters(), strict=True):
-        assert torch.equal(x, y)
+    import numpy as np
+    from gguf import GGMLQuantizationType, GGUFReader, quants
+
+    from tritkit.export import _permute_neox_rows
+
+    reader = GGUFReader(result.exports["ternary"])
+    assert reader.get_field("general.architecture").contents() == "gptneox"
+    tensors = {tensor.name: tensor for tensor in reader.tensors}
+    assert (
+        sum(t.tensor_type == GGMLQuantizationType.TQ1_0 for t in tensors.values()) == 4
+    )
+    q, k, v = a.model.blocks[0].attn.qkv.weight.detach().numpy().reshape(3, 256, 256)
+    expected = np.concatenate(
+        (_permute_neox_rows(q, cfg.n_heads), _permute_neox_rows(k, cfg.n_heads), v)
+    )
+    np.testing.assert_array_equal(
+        quants.dequantize(
+            tensors["blk.0.attn_qkv.weight"].data, GGMLQuantizationType.TQ1_0
+        ),
+        expected,
+    )
     assert estimate(a.model_config, train=train).parameters == result.params
 
 
@@ -151,7 +167,6 @@ def test_exhausted_cache_reused(tmp_path):
 
 
 def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
-    from tritkit import generate
     from tritkit.training import engine
 
     calls = []
@@ -167,14 +182,12 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
     result = pretrain(
         path,
         model=ModelConfig(
-            d_model=16, n_heads=2, n_layers=1, block_size=8, vocab_size=300
+            d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300
         ),
-        train=TrainConfig(batch_size=2, effective_batch=2, ternary_group=16),
+        train=TrainConfig(batch_size=2, effective_batch=2, ternary_group=256),
         tokens=1,
         output=tmp_path / "out",
         cache_dir=tmp_path / "cache",
     )
     assert calls == [1, 1, 1]
-    assert generate(result.checkpoint, "ไทย", max_new_tokens=5) == generate(
-        result.exports["ternary"], "ไทย", max_new_tokens=5
-    )
+    assert result.exports["ternary"].is_file()

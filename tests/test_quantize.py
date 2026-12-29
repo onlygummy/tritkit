@@ -12,27 +12,12 @@ from tritkit.model import GPT, quantize
 
 CFG = ModelConfig(
     vocab_size=32,
-    d_model=128,
+    d_model=256,
     n_heads=4,
     n_layers=1,
     block_size=8,
     dropout=0.0,
 )
-
-
-def test_rotation_is_reversible():
-    x = torch.randn(4, 128)
-    assert torch.allclose(quantize.unrotate(quantize.rotate(x)), x, atol=1e-5)
-
-
-def test_rotation_is_not_the_identity():
-    x = torch.randn(4, 128)
-    assert not torch.allclose(quantize.rotate(x), x, atol=1e-3)
-
-
-def test_rotation_preserves_energy():
-    x = torch.randn(3, 128)
-    assert torch.allclose(quantize.rotate(x).norm(), x.norm(), rtol=1e-5)
 
 
 def test_trits_survive_packing():
@@ -49,24 +34,15 @@ def test_five_trits_fit_in_one_byte():
     assert 3 ** (quantize.TRITS_PER_BYTE + 1) > 256
 
 
-def test_rotation_beats_plain_rounding_when_a_channel_dominates():
-    torch.manual_seed(0)
-    weight = torch.randn(64, 128) * 0.01
-    weight[:, 0] = 1.0
-
+def test_direct_quantization_matches_qat():
+    weight = torch.randn(4, 256)
     packed, scales, shape = quantize.quantize_tensor(weight)
-    rotated = quantize.dequantize_tensor(packed, scales, shape)
-
-    blocks = weight.reshape(-1, 128)
-    scale = blocks.abs().mean(dim=1, keepdim=True) + 1e-8
-    plain = torch.clamp(torch.round(blocks / scale), -1, 1) * scale
-    plain = plain.reshape(weight.shape)
-
-    plain_error = (plain - weight).norm() / weight.norm()
-    rotated_error = (rotated - weight).norm() / weight.norm()
-
-    assert rotated_error < plain_error / 2
-    assert rotated_error < 0.3
+    torch.testing.assert_close(
+        quantize.dequantize_tensor(packed, scales, shape),
+        quantize.fake_quantize(weight),
+        rtol=0,
+        atol=1e-7,
+    )
 
 
 def test_group_size_must_divide_the_row():
@@ -75,7 +51,7 @@ def test_group_size_must_divide_the_row():
 
 
 def test_fake_quantize_keeps_the_gradient_path():
-    weight = (torch.randn(32, 128) * 0.02).requires_grad_(True)
+    weight = (torch.randn(32, 256) * 0.02).requires_grad_(True)
     faked = quantize.fake_quantize(weight)
     faked.sum().backward()
     assert weight.grad is not None
@@ -89,7 +65,7 @@ def test_a_narrow_layer_is_left_alone_by_both_paths():
 
     model = GPT(
         ModelConfig(
-            vocab_size=16, d_model=32, n_heads=4, n_layers=1, block_size=8, dropout=0.0
+            vocab_size=16, d_model=64, n_heads=4, n_layers=1, block_size=8, dropout=0.0
         )
     )
     quantized = quantize.quantize_model(model).tensors
@@ -99,11 +75,11 @@ def test_a_narrow_layer_is_left_alone_by_both_paths():
 
 def test_training_path_and_storage_path_agree():
     torch.manual_seed(3)
-    weight = torch.randn(32, 128) * 0.02
+    weight = torch.randn(32, 256) * 0.02
     trained = quantize.fake_quantize(weight)
     packed, scales, shape = quantize.quantize_tensor(weight)
     stored = quantize.dequantize_tensor(packed, scales, shape)
-    # The stored path rounds its scales to fp16; that is the only difference.
+    # Training and storage both use FP16 scales.
     assert torch.allclose(trained, stored, atol=1e-4)
 
 
@@ -141,7 +117,7 @@ def test_packed_size_lands_near_one_and_a_half_bits():
 
 def test_two_forwards_without_an_update_share_one_rebuild():
     torch.manual_seed(0)
-    layer = quantize.QuantLinear(128, 128)
+    layer = quantize.QuantLinear(128, 128, group=128)
     x = torch.randn(2, 128)
 
     quantize.set_qat(True)
@@ -156,7 +132,7 @@ def test_two_forwards_without_an_update_share_one_rebuild():
 
 def test_an_in_place_update_rebuilds_the_ternary_weight():
     torch.manual_seed(0)
-    layer = quantize.QuantLinear(128, 128)
+    layer = quantize.QuantLinear(128, 128, group=128)
     x = torch.randn(2, 128)
 
     quantize.set_qat(True)
@@ -191,7 +167,7 @@ def test_a_cached_forward_equals_a_freshly_quantized_one():
 
 def test_a_real_optimizer_step_changes_what_the_layer_computes():
     torch.manual_seed(0)
-    layer = quantize.QuantLinear(128, 128)
+    layer = quantize.QuantLinear(128, 128, group=128)
     optimizer = torch.optim.AdamW(layer.parameters(), lr=1e-2)
     x = torch.randn(2, 128)
 

@@ -33,9 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--thai", action="store_true")
     train.add_argument("--corpus-tokens", type=token_count)
     train.add_argument("--cache-dir", type=Path, default=Path(".cache/tritkit"))
-    train.add_argument(
-        "--export", choices=["gguf", "ternary", "onnx", "none"], default="ternary"
-    )
+    train.add_argument("--export", choices=["ternary", "none"], default="ternary")
     plan = subparsers.add_parser(
         "estimate", allow_abbrev=False, help="estimate model size"
     )

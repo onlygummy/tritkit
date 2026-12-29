@@ -94,7 +94,7 @@ def test_checkpoint_records_format_version_and_rejects_unknown(tmp_path, monkeyp
     model, cfg = tiny_model()
     path = write(tmp_path / "ckpt.safetensors", model, cfg)
     meta = checkpoint.metadata(path)
-    assert meta["llm.format_version"] == "2"
+    assert meta["llm.format_version"] == "3"
 
     real = checkpoint.metadata
 

@@ -1,36 +1,16 @@
-"""Ternary quantization: the storage format and the fake-quant used in training.
-
-Every quantised weight is forced to {-1, 0, +1} with one scale per group of
-`group` values, so storage drops to log2(3) = 1.585 bits per weight. Five
-trits fit in one byte. Before rounding, each group is rotated by
-
-    R = (1/sqrt(n)) * H_n * S
-
-where H_n is a Walsh-Hadamard matrix and S is a fixed diagonal of +/-1 signs.
-The signs matter: a plain Hadamard spreads energy but leaves one dominant
-channel able to set the shared scale. The transform is orthogonal, so it is
-lossless and reversible.
-
-`quantize_model` packs weights into bytes for the checkpoint.
-`fake_quantize` rotates, rounds and unrotates in plain torch for training:
-the forward pass sees ternary weights, the backward pass passes straight
-through the rounding (straight-through estimator). `QuantLinear` caches the
-rounded weight by parameter version, so a weight that has not moved is not
-rotated again.
-"""
+"""Direct block ternary QAT and compact checkpoint packing."""
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-DEFAULT_TERNARY_GROUP = 128
+from ..config import DEFAULT_TERNARY_GROUP
+
 TRITS_PER_BYTE = 5  # 3**5 = 243, the most that fits in a byte
-SIGN_SEED = 20261207
 
 # Set while training. When true, every QuantLinear fake-quantises its weight
 # in the forward pass so the model learns to live with the ternary grid.
@@ -43,45 +23,8 @@ def set_qat(enabled: bool) -> None:
     QAT = enabled
 
 
-_signs: dict[int, torch.Tensor] = {}
-
-
-def signs(n: int) -> torch.Tensor:
-    """Fixed +/-1 diagonal for a group of n weights, identical every run."""
-    if n not in _signs:
-        generator = torch.Generator().manual_seed(SIGN_SEED + n)
-        _signs[n] = torch.randint(0, 2, (n,), generator=generator).float() * 2 - 1
-    return _signs[n]
-
-
-def fwht(x: torch.Tensor) -> torch.Tensor:
-    """Fast Walsh-Hadamard transform along the last axis, unnormalised."""
-    n = x.size(-1)
-    if n & (n - 1):
-        raise ValueError(f"length {n} is not a power of two")
-
-    y = x
-    h = 1
-    while h < n:
-        y = y.reshape(-1, n // (2 * h), 2, h)
-        a, b = y[:, :, 0, :], y[:, :, 1, :]
-        y = torch.cat([a + b, a - b], dim=-1)
-        h *= 2
-    return y.reshape(x.shape)
-
-
-def rotate(x: torch.Tensor) -> torch.Tensor:
-    """Into the stored basis: (1/sqrt(n)) H S x."""
-    return fwht(x * signs(x.size(-1)).to(x.device)) / math.sqrt(x.size(-1))
-
-
-def unrotate(x: torch.Tensor) -> torch.Tensor:
-    """Back to the model's basis: (1/sqrt(n)) S H x."""
-    return signs(x.size(-1)).to(x.device) * fwht(x) / math.sqrt(x.size(-1))
-
-
 def _ternary(blocks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Round rotated blocks to {-1, 0, +1}; return (trits, scale per block)."""
+    """Round weight blocks to {-1, 0, +1}; return (trits, scale per block)."""
     scale = blocks.abs().mean(dim=1, keepdim=True) + 1e-8
     trits = torch.clamp(torch.round(blocks / scale), -1, 1)
     return trits, scale
@@ -93,13 +36,13 @@ def fake_quantize(
     """Forward sees ternary weights, backward passes straight through."""
     rows, cols = weight.shape
     if cols % group:
-        # Too narrow to rotate as a group. `quantize_model` skips these too,
+        # The row is not aligned to the group size. `quantize_model` skips these too,
         # so the layer trains in fp32 and is saved in fp32.
         return weight
 
-    blocks = rotate(weight.reshape(-1, group))
+    blocks = weight.float().reshape(-1, group)
     trits, scale = _ternary(blocks)
-    restored = unrotate((trits * scale).reshape(rows, -1, group)).reshape(rows, cols)
+    restored = (trits * scale.half().float()).reshape_as(weight).to(weight.dtype)
     return weight + (restored - weight).detach()
 
 
@@ -184,7 +127,7 @@ def quantize_tensor(weight: torch.Tensor, group: int = DEFAULT_TERNARY_GROUP):
     if cols % group:
         raise ValueError(f"{cols} columns is not a multiple of group {group}")
 
-    blocks = rotate(weight.detach().to(torch.float32).reshape(-1, group))
+    blocks = weight.detach().float().reshape(-1, group)
     trits, scale = _ternary(blocks)
 
     # numpy has no view of a CUDA tensor. The rotation runs on the device;
@@ -205,8 +148,7 @@ def dequantize_tensor(
     # Keep the scale axis aligned with the group axis: a bare (rows, 1)
     # broadcasts against the last axis and multiplies rows by rows.
     scale = torch.from_numpy(scales.astype(np.float32)).reshape(rows, -1, 1)
-    restored = unrotate((blocks * scale).reshape(-1, group))
-    return restored.reshape(rows, cols)
+    return (blocks * scale).reshape(rows, cols)
 
 
 @dataclass
@@ -239,7 +181,7 @@ def quantize_model(
         if not isinstance(module, QuantLinear):
             continue
         if module.weight.size(1) % group:
-            continue  # narrower than one group; nothing sensible to rotate
+            continue  # row width does not align with the configured group
         name = f"{module_name}.weight"
         result.tensors[name], result.scales[name], result.shapes[name] = (
             quantize_tensor(module.weight, group)

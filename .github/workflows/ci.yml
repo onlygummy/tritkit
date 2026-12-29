@@ -38,9 +38,9 @@ jobs:
         timeout-minutes: 8
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            timeout 180 uv sync --locked --extra export || uv sync --locked --extra export
+            timeout 180 uv sync --locked || uv sync --locked
           else
-            uv sync --locked --extra export
+            uv sync --locked
           fi
       - run: uv run --no-sync python -m pytest -q
       - run: uv build
@@ -61,9 +61,9 @@ jobs:
         timeout-minutes: 8
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            timeout 180 uv sync --locked --extra export || uv sync --locked --extra export
+            timeout 180 uv sync --locked || uv sync --locked
           else
-            uv sync --locked --extra export
+            uv sync --locked
           fi
       - run: uv run --no-sync ruff check
       - run: uv run --no-sync ruff format --check

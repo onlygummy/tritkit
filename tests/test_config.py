@@ -8,13 +8,13 @@ from tritkit.errors import ConfigError
 
 def test_defaults_are_the_small_ternary_model():
     cfg = Config()
-    assert cfg.model.d_model == 128
+    assert cfg.model.d_model == 256
     assert cfg.model.n_heads == 4
-    assert cfg.model.n_layers == 4
+    assert cfg.model.n_layers == 2
     assert cfg.model.block_size == 256
     assert cfg.model.vocab_size == 4096
     assert cfg.train.max_steps == 10000
-    assert cfg.train.ternary_group == 128
+    assert cfg.train.ternary_group == 256
     assert cfg.train.resume is True
     assert cfg.train.progress is True
     assert cfg.output == Path("runs")
@@ -82,14 +82,14 @@ def test_power_of_two_ternary_groups_are_accepted(group):
 
 
 def test_export_is_normalised_to_a_tuple_and_validated():
-    cfg = Config(export=["gguf", "onnx"])
-    assert cfg.export == ("gguf", "onnx")
+    cfg = Config(export=["ternary"])
+    assert cfg.export == ("ternary",)
 
     with pytest.raises(ConfigError):
         Config(export=("pt",))
 
     with pytest.raises(ConfigError):
-        Config(export=("gguf", "gguf"))
+        Config(export=("ternary", "ternary"))
 
 
 def test_output_is_coerced_to_a_path():

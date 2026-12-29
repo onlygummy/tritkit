@@ -34,10 +34,10 @@ print(plan.parameters, plan.ternary_parameters, plan.checkpoint_payload_bytes)
 
 | Preset | Width | Layers | Heads | Context | Vocabulary | Parameters |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| nano | 128 | 4 | 4 | 256 | 4,096 | 1,315,584 |
+| nano | 256 | 2 | 4 | 256 | 4,096 | 2,626,560 |
 | micro | 256 | 4 | 4 | 512 | 8,192 | 5,252,608 |
 | tiny | 256 | 8 | 8 | 512 | 16,384 | 10,504,704 |
-| small | 384 | 10 | 6 | 1024 | 16,384 | 24,021,504 |
+| small | 512 | 5 | 8 | 1024 | 16,384 | 24,141,312 |
 | medium | 512 | 16 | 8 | 1024 | 16,384 | 58,795,008 |
 | large | 768 | 16 | 12 | 2048 | 32,768 | 138,524,160 |
 | xl | 1024 | 24 | 16 | 2048 | 32,768 | 335,767,552 |
@@ -96,7 +96,7 @@ The token budget replaces `TrainConfig.max_steps`. Each update processes
 `effective_batch * block_size` tokens. The budget rounds up to a full update
 and warmup is capped at 2% of updates. Each evaluation is capped at roughly 10% of the training budget with at least one microbatch. Training samples random windows and
 can reuse a smaller corpus. The default configuration uses the existing
-4-layer GPT with Hadamard ternary QAT. A matching interrupted run resumes
+2-layer GPT with direct ternary QAT. A matching interrupted run resumes
 automatically. Use separate output directories for different experiments.
 
 ## Data and cache
@@ -125,41 +125,37 @@ automatically. Use separate output directories for different experiments.
 
 ## Export and inference
 
-| Python export option | Output | Consumer |
-| --- | --- | --- |
-| `("ternary",)` | `checkpoint.ternary.gguf` | TritKit |
-| `("gguf",)` | `checkpoint.gguf` | GPT-NeoX GGUF readers, Q8_0 or F32 |
-| `("onnx",)` | `checkpoint.onnx` | ONNX with the export extra installed |
-| `()` | Checkpoints only | TritKit |
+Pretraining exports `checkpoint.ternary.gguf` with the GPT-NeoX architecture and
+GGML TQ1_0 projection tensors. Embeddings use F16 and normalization and bias
+tensors use F32. Export requires a model width divisible by 256 and a ternary
+group of 256. Pass `export=()` or `--export none` for checkpoints only.
 
-The CLI accepts `--export ternary`, `gguf`, `onnx` or `none`.
-TritKit stores rotated projection trits in GGML TQ1_0 blocks with separate
-FP16 group scales and a Hadamard sign seed. This uses a custom `tritkit`
-architecture. Stock llama.cpp cannot execute it. TritKit restores dense
-weights for generation, so packed storage does not imply packed inference.
+For raw continuation with llama.cpp:
 
 ```sh
-uv run tritkit generate runs/thai/checkpoint.ternary.gguf "ประเทศไทยมี"
+llama-completion -m runs/thai/checkpoint.ternary.gguf -no-cnv -p "ประเทศไทยมี" -n 24
 ```
 
-## Compatibility
+For generation with TritKit, pass the safetensors checkpoint:
 
-This release supports pretraining only. Use `pretrain` and `DatasetConfig`.
-The old run, detection, field mapping, chat and instruction APIs were removed.
-Start a new output directory. Version 1 checkpoints and resume files are
-incompatible with format 2.
+```sh
+uv run tritkit generate runs/thai/checkpoint.safetensors "ประเทศไทยมี"
+```
+
+Start a new output directory when migrating from release 0.0.2. The new
+checkpoint format uses direct ternary weights in 256-column groups.
 
 ## Development
 
 ```sh
-uv sync --locked --extra export
-uv run --extra export pytest -q
+uv sync --locked
+uv run pytest -q
 uv run ruff check .
 ```
 
 ## CI and releases
 
-Pull requests and pushes to main run pytest with the ONNX extra and build
+Pull requests and pushes to main run pytest and build
 the package on Ubuntu and Windows with Python 3.12 and 3.14. CI also runs
 Ruff linting, formatting checks and ty on src. Dependabot checks uv and
 GitHub Actions weekly.
