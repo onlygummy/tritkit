@@ -15,7 +15,7 @@ Options and defaults:
 | Flag | Default | Sets |
 | --- | --- | --- |
 | `--data` | `data` | Input corpus directory |
-| `--max-steps` | `100` | Training steps |
+| `--tokens` | `819200` | Training token budget |
 | `--effective-batch` | `32` | Effective batch size |
 | `--d-model` | `128` | Model width |
 | `--n-layers` | `4` | Number of layers |

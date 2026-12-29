@@ -28,7 +28,6 @@ class DatasetConfig:
     text_field: str | None = None
     revision: str | None = None
     thai: bool = False
-    corpus_tokens: int | None = None
 
 
 def digest(path):
@@ -162,10 +161,8 @@ def build(folder, docs, vocab, target, minimum):
 
 
 def prepare(cfg, root, vocab, target, block, seed):
-    if cfg.corpus_tokens is not None:
-        target = cfg.corpus_tokens
     if type(target) is not int or target < 1:
-        raise DataError("corpus_tokens must be a positive integer")
+        raise DataError("Corpus preparation target must be a positive integer")
     source = Path(cfg.source)
     local = (
         isinstance(cfg.source, Path)

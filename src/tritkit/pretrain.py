@@ -1,4 +1,4 @@
-"""Token-budget pretraining without automatic mode selection."""
+"""Pretraining scheduled from the prepared train corpus."""
 
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,6 +30,7 @@ class RunResult:
     train_records: int
     val_records: int
     train_tokens: int
+    processed_tokens: int
     val_tokens: int
     elapsed: float
     test_loss: float
@@ -45,7 +46,7 @@ class RunResult:
 def pretrain(
     dataset: str | Path | DatasetConfig,
     *,
-    tokens: int = 100_000,
+    tokens: int | None = None,
     parameters: int | str | None = None,
     model: str | ModelConfig | None = None,
     train: TrainConfig | None = None,
@@ -55,22 +56,11 @@ def pretrain(
 ) -> RunResult:
     """Pretrain on a local corpus or Hub ID and export a ternary GGUF."""
 
-    model, train = training_plan(model, parameters, train)
-    if type(tokens) is not int or tokens < 1:
+    if tokens is not None and (type(tokens) is not int or tokens < 1):
         raise ConfigError("tokens must be a positive integer")
+    model, train = training_plan(model, parameters, train)
     if not 259 <= model.vocab_size <= 65536:
         raise ConfigError("byte BPE requires vocab_size between 259 and 65536")
-    update = train.effective_batch * model.block_size
-    steps = (tokens + update - 1) // update
-    train = replace(
-        train,
-        max_steps=steps,
-        warmup_steps=min(train.warmup_steps, steps // 50),
-        eval_batches=min(
-            train.eval_batches,
-            max(1, steps * train.effective_batch // (10 * train.batch_size)),
-        ),
-    )
     cfg = Config(
         model=model,
         train=train,
@@ -102,13 +92,28 @@ def pretrain(
         )
     except (OSError, ValueError) as exc:
         raise DataError(f"Cannot prepare {source.source}: {exc}") from exc
+    counts, records = info["tokens"], info["records"]
+    update = train.effective_batch * model.block_size
+    training_tokens = counts["train"] if tokens is None else tokens
+    steps = (training_tokens + update - 1) // update
+    cfg = replace(
+        cfg,
+        train=replace(
+            train,
+            max_steps=steps,
+            warmup_steps=min(train.warmup_steps, steps // 50),
+            eval_batches=min(
+                train.eval_batches,
+                max(1, steps * train.effective_batch // (10 * train.batch_size)),
+            ),
+        ),
+    )
     cfg.output.mkdir(parents=True, exist_ok=True)
     if output is None:
         cfg = replace(
             cfg, output=Path(mkdtemp(prefix="run-", dir=cfg.output)).resolve()
         )
 
-    counts, records = info["tokens"], info["records"]
     checkpoint = cfg.output / "checkpoint.safetensors"
     tokenizer_path = cfg.output / "tokenizer.json"
     tokenizer = BPETokenizer.load(folder / "tokenizer.json")
@@ -116,7 +121,7 @@ def pretrain(
         f"pretraining: {steps:,} updates × {update:,} tokens = {steps * update:,} training tokens | corpus {counts}"
     )
     chosen = "pretraining"
-    corpus_sha = f"{digest(folder / 'manifest.json')}:{tokens}"
+    corpus_sha = digest(folder / "manifest.json")
     output_dir = cfg.output
     fingerprint_value = fingerprint(chosen, cfg, corpus_sha, tokenizer)
 
@@ -165,6 +170,12 @@ def pretrain(
             output_dir=output_dir,
         )
 
+    processed_tokens = outcome.step * update
+    print(
+        f"Token totals | train corpus {counts['train']:,} | validation {counts['val']:,} "
+        f"| test {counts['test']:,} | processed during training {processed_tokens:,} "
+        f"across {outcome.step:,} updates"
+    )
     assert outcome.test_loss is not None
     return RunResult(
         mode=chosen,
@@ -177,6 +188,7 @@ def pretrain(
         train_records=records["train"],
         val_records=records["val"],
         train_tokens=counts["train"],
+        processed_tokens=processed_tokens,
         val_tokens=counts["val"],
         test_tokens=counts["test"],
         test_loss=outcome.test_loss,

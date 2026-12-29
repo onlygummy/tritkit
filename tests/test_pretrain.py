@@ -35,7 +35,9 @@ def test_pretrain_local(tmp_path, kind):
         ),
         export=(),
     )
-    assert result.step == 2 and result.mode == "pretraining"
+    assert result.step == 2
+    assert result.train_tokens > result.processed_tokens
+    assert result.processed_tokens == result.step * 16
     assert result.checkpoint.exists()
     assert result.test_tokens > 0
     assert (result.cache_dir / "test.bin").stat().st_size == 2 * result.test_tokens
@@ -113,25 +115,39 @@ def test_text_cache_and_native_export(tmp_path):
 
     path = tmp_path / "docs.txt"
     path.write_text("\n".join(row["text"] for row in rows()))
-    source = DatasetConfig(path, corpus_tokens=5000)
+    source = DatasetConfig(path)
     cfg = ModelConfig(d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300)
     train = TrainConfig(
         effective_batch=2, batch_size=2, ternary_group=256, eval_batches=1
     )
     result = pretrain(
         source,
+        tokens=16,
         model=cfg,
         train=train,
-        tokens=16,
         output=tmp_path / "out",
         cache_dir=tmp_path / "cache",
         export=("ternary",),
     )
     assert result.test_loss > 0
     assert (
-        prepare(source, tmp_path / "cache", 300, 100000, 8, train.seed)[0]
+        prepare(source, tmp_path / "cache", 300, 1_000_000, 8, train.seed)[0]
         == result.cache_dir
     )
+    longer = pretrain(
+        source,
+        tokens=31,
+        model=cfg,
+        train=train,
+        output=tmp_path / "longer",
+        cache_dir=tmp_path / "cache",
+        export=(),
+    )
+    assert longer.cache_dir == result.cache_dir
+    assert longer.train_tokens == result.train_tokens
+    assert longer.processed_tokens == 32
+    assert result.processed_tokens == 16
+
     a = load(result.checkpoint)
     import numpy as np
     from gguf import GGMLQuantizationType, GGUFReader, quants
@@ -166,7 +182,7 @@ def test_exhausted_cache_reused(tmp_path):
     assert prepare(source, tmp_path / "cache", 300, 6000000, 8, 42)[0] == first
 
 
-def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
+def test_default_export_and_bounded_eval(tmp_path, monkeypatch, capsys):
     from tritkit.training import engine
 
     calls = []
@@ -177,6 +193,9 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
         return original(model, data, model_cfg, cfg, *args)
 
     monkeypatch.setattr(engine, "evaluate", observe)
+    from importlib import import_module
+
+    monkeypatch.setattr(import_module("tritkit.pretrain"), "DEFAULT_CORPUS_TOKENS", 64)
     monkeypatch.chdir(tmp_path)
     data = tmp_path / "documents"
     data.mkdir()
@@ -189,27 +208,22 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
             d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300
         ),
         train=TrainConfig(batch_size=2, effective_batch=2, ternary_group=256),
-        tokens=1,
     )
-    assert calls == [1, 1, 1]
+    assert calls == [max(1, result.step // 10)] * 3
+    assert (
+        f"processed during training {result.processed_tokens:,}"
+        in capsys.readouterr().out
+    )
+    assert result.train_tokens <= result.processed_tokens < result.train_tokens + 16
     assert result.train_records + result.val_records > 5
     assert result.output.parent == tmp_path / "runs"
     assert result.gguf_path == result.output / "checkpoint.ternary.gguf"
     assert result.gguf_path.is_file()
 
 
-def test_training_budget_does_not_change_default_corpus_target(tmp_path, monkeypatch):
-    from importlib import import_module
+@pytest.mark.parametrize("tokens", [0, -1, True, 1.5, "100"])
+def test_invalid_training_token_budget(tokens):
+    from tritkit import ConfigError
 
-    pretraining = import_module("tritkit.pretrain")
-    targets = []
-
-    def observe(config, root, vocab, target, block, seed):
-        targets.append(target)
-        raise DataError("stop after observing the corpus target")
-
-    monkeypatch.setattr(pretraining, "prepare", observe)
-    for budget in (100_000, 2_000_000):
-        with pytest.raises(DataError, match="stop after observing"):
-            pretrain("org/data", tokens=budget, cache_dir=tmp_path)
-    assert targets == [1_000_000, 1_000_000]
+    with pytest.raises(ConfigError, match="tokens must be a positive integer"):
+        pretrain("org/data", tokens=tokens)
