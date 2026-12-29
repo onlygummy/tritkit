@@ -6,12 +6,30 @@ TQ1_0 GGUF in llama.cpp.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/corpus-derived-training/colab/pretraining.ipynb)
 
+## Features
+
+- **Python-first pretraining.** Start from a Hugging Face dataset, a local
+  TXT, JSONL or Parquet file, or a directory of files with `pretrain()`.
+  TritKit counts the prepared train tokens, schedules optimizer updates and
+  reports both corpus tokens and processed training tokens.
+- **Automatic hardware and memory management.** TritKit checks CUDA and free
+  VRAM before choosing a device. On CUDA it uses BF16 when supported and
+  FP32 otherwise. If the BF16 check fails, it reports the error and keeps
+  CUDA in FP32. It limits CPU threads and can shrink the microbatch under
+  memory pressure while keeping the effective batch size through gradient
+  accumulation.
+- **Ternary models for llama.cpp.** Train a built-in model preset or your own
+  configuration with ternary QAT. Export standard GPT-NeoX TQ1_0 GGUF for
+  inference in llama.cpp.
+- **Reusable data and training state.** Cache tokenized corpora and resume
+  interrupted runs with matching settings and saved optimizer and RNG state.
+
 ## Quickstart
 
-Install TritKit with Python 3.12 or newer.
+Use Python 3.12 or newer. Install the preview described on this branch:
 
 ```sh
-pip install tritkit==0.0.3
+pip install git+https://github.com/onlygummy/tritkit.git@corpus-derived-training
 ```
 
 ```python
@@ -22,8 +40,8 @@ print(run.gguf_path)
 ```
 
 This example streams Thai text and trains the default `nano` model. Review the
-dataset terms before using it. TritKit selects CUDA when available and uses CPU
-otherwise.
+dataset terms before using it. The training log shows the chosen device,
+precision and batch plan.
 
 For a short test, open the Colab notebook or run `uv run python example/pretrain.py`
 from a checkout. Both use the small synthetic Thai file in `example/smoke-corpus.txt`.
