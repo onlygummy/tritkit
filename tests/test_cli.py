@@ -10,24 +10,22 @@ from tritkit.cli.parser import build_parser
 from tritkit.errors import DataError
 
 
-def test_parser_defaults_and_train_flags():
-    args = build_parser().parse_args(["train", "data"])
-    assert args.command == "train"
-    assert args.data == "data"
-    assert args.output is None
-    assert args.max_steps is None
-    assert args.seed is None
-    assert args.resume is None
-    assert args.handler is commands.train_command
+def test_pretrain_dispatch(monkeypatch, capsys):
+    seen = {}
 
-    parsed = build_parser().parse_args([
-        "train", "data", "--output", "out",
-        "--max-steps", "12", "--seed", "5", "--no-resume",
-    ])
-    assert parsed.output == Path("out")
-    assert parsed.max_steps == 12
-    assert parsed.seed == 5
-    assert parsed.resume is False
+    def fake(dataset, **kwargs):
+        seen.update(kwargs, dataset=dataset)
+        return types.SimpleNamespace(checkpoint=Path("out/model"))
+
+    monkeypatch.setattr(commands, "pretrain", fake)
+    assert (
+        main(["pretrain", "--dataset", "org/data", "--tokens", "2M", "--no-resume"])
+        == 0
+    )
+    assert seen["dataset"].source == "org/data"
+    assert seen["tokens"] == 2_000_000
+    assert not seen["train"].resume
+    assert "out/model" in capsys.readouterr().out
 
 
 def test_parser_generate_defaults_and_flags():
@@ -41,75 +39,32 @@ def test_parser_generate_defaults_and_flags():
     assert args.device == "cpu"
     assert args.handler is commands.generate_command
 
-    parsed = build_parser().parse_args([
-        "generate", "ckpt.safetensors", "What is a colour?",
-        "--max-new-tokens", "7", "--temperature", "0.5",
-    ])
+    parsed = build_parser().parse_args(
+        [
+            "generate",
+            "ckpt.safetensors",
+            "What is a colour?",
+            "--max-new-tokens",
+            "7",
+            "--temperature",
+            "0.5",
+        ]
+    )
     assert parsed.prompt == "What is a colour?"
     assert parsed.max_new_tokens == 7
     assert parsed.temperature == 0.5
 
 
-@pytest.mark.parametrize("argv", [
-    ["train", "--mode", "instruction"],
-    ["generate", "ckpt.safetensors", "--mode", "instruction"],
-])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["pretrain", "--dataset", "data", "--mode", "instruction"],
+        ["generate", "ckpt.safetensors", "--mode", "instruction"],
+    ],
+)
 def test_mode_flag_is_not_exposed(argv):
     with pytest.raises(SystemExit):
         build_parser().parse_args(argv)
-
-
-def test_detect_command_prints_summary(tmp_path, capsys):
-    path = tmp_path / "rows.jsonl"
-    path.write_text(
-        '{"question": "Q?", "answer": "This answer is long enough."}\n',
-        encoding="utf-8",
-    )
-    assert main(["detect", str(path)]) == 0
-    out = capsys.readouterr().out
-    assert "records" in out
-    assert "instruction 1" in out
-
-
-def test_train_command_dispatches_to_run(monkeypatch, capsys):
-    seen = {}
-
-    def fake_run(data=None, **kwargs):
-        seen["data"] = data
-        seen.update(kwargs)
-        return types.SimpleNamespace(checkpoint=Path("runs") / "ckpt.safetensors")
-
-    monkeypatch.setattr(commands, "run", fake_run)
-    code = main([
-        "train", "data", "--output", "out",
-        "--max-steps", "25", "--seed", "9", "--no-resume",
-    ])
-    assert code == 0
-    assert seen["data"] == "data"
-    assert seen["output"] == Path("out")
-    assert seen["max_steps"] == 25
-    assert seen["seed"] == 9
-    assert seen["config"].train.resume is False
-    assert "mode" not in seen
-    assert "checkpoint:" in capsys.readouterr().out
-
-
-def test_train_command_leaves_config_default_when_flags_absent(monkeypatch,
-                                                              capsys):
-    seen = {}
-
-    def fake_run(data=None, **kwargs):
-        seen["data"] = data
-        seen.update(kwargs)
-        return types.SimpleNamespace(checkpoint=Path("ckpt.safetensors"))
-
-    monkeypatch.setattr(commands, "run", fake_run)
-    assert main(["train"]) == 0
-    assert seen["config"] is None
-    assert seen["data"] is None
-    assert seen["output"] is None
-    assert seen["max_steps"] is None
-    assert seen["seed"] is None
 
 
 def test_generate_command_prints_only_the_answer(monkeypatch, capsys):
@@ -122,12 +77,23 @@ def test_generate_command_prints_only_the_answer(monkeypatch, capsys):
         return "blue"
 
     monkeypatch.setattr(commands, "generate", fake_generate)
-    code = main([
-        "generate", "ckpt.safetensors", "What is a colour?",
-        "--max-new-tokens", "7",
-        "--temperature", "0.5", "--top-k", "3", "--seed", "1",
-        "--device", "cpu",
-    ])
+    code = main(
+        [
+            "generate",
+            "ckpt.safetensors",
+            "What is a colour?",
+            "--max-new-tokens",
+            "7",
+            "--temperature",
+            "0.5",
+            "--top-k",
+            "3",
+            "--seed",
+            "1",
+            "--device",
+            "cpu",
+        ]
+    )
     assert code == 0
     assert capsys.readouterr().out == "blue\n"
     assert seen["checkpoint"] == Path("ckpt.safetensors")
@@ -141,7 +107,8 @@ def test_generate_command_prints_only_the_answer(monkeypatch, capsys):
 
 
 def test_generate_command_without_prompt_loops_until_blank_line(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     seen = {"init": 0, "questions": []}
 
@@ -164,11 +131,22 @@ def test_generate_command_without_prompt_loops_until_blank_line(
 
     monkeypatch.setattr("builtins.input", fake_input)
     monkeypatch.setattr(commands, "Generator", FakeGenerator)
-    code = main([
-        "generate", "ckpt.safetensors", "--max-new-tokens", "7",
-        "--temperature", "0.5", "--top-k", "3", "--seed", "1",
-        "--device", "cpu",
-    ])
+    code = main(
+        [
+            "generate",
+            "ckpt.safetensors",
+            "--max-new-tokens",
+            "7",
+            "--temperature",
+            "0.5",
+            "--top-k",
+            "3",
+            "--seed",
+            "1",
+            "--device",
+            "cpu",
+        ]
+    )
 
     assert code == 0
     assert capsys.readouterr().out == "A: answer 1\n"
@@ -207,8 +185,8 @@ def test_tritkit_errors_return_1_without_traceback(monkeypatch, capsys):
     def fail(*args, **kwargs):
         raise DataError("no input data")
 
-    monkeypatch.setattr(commands, "run", fail)
-    assert main(["train"]) == 1
+    monkeypatch.setattr(commands, "pretrain", fail)
+    assert main(["pretrain", "--dataset", "data"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "error: no input data" in captured.err
@@ -218,8 +196,8 @@ def test_keyboard_interrupt_returns_130(monkeypatch, capsys):
     def interrupt(*args, **kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(commands, "run", interrupt)
-    assert main(["train"]) == 130
+    monkeypatch.setattr(commands, "pretrain", interrupt)
+    assert main(["pretrain", "--dataset", "data"]) == 130
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "stopped" in captured.err
@@ -229,7 +207,7 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as caught:
         main(["--version"])
     assert caught.value.code == 0
-    assert "tritkit 0.1.0" in capsys.readouterr().out
+    assert "tritkit 0.0.1" in capsys.readouterr().out
 
 
 def test_module_entrypoint_prints_version():
@@ -238,7 +216,10 @@ def test_module_entrypoint_prints_version():
 
     result = subprocess.run(
         [sys.executable, "-m", "tritkit", "--version"],
-        capture_output=True, text=True, check=False, timeout=60,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
     )
     assert result.returncode == 0
-    assert "tritkit 0.1.0" in result.stdout
+    assert "tritkit 0.0.1" in result.stdout

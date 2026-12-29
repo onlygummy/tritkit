@@ -96,3 +96,31 @@ def get_batch(
     """One batch of `batch_size` windows. Draw, then build."""
     starts = draw_starts(data, block_size, batch_size, generator)
     return windows(data, block_size, starts, device, mask)
+
+
+class TokenShards:
+    """Expose adjacent memory maps as one stream of contiguous windows."""
+
+    def __init__(self, paths):
+        from itertools import accumulate
+
+        self.maps = [load_tokens(path) for path in paths]
+        self.ends = list(accumulate(map(len, self.maps)))
+
+    def __len__(self):
+        return self.ends[-1]
+
+    def __getitem__(self, window: slice):
+        from bisect import bisect_right
+
+        start, stop, step = window.indices(len(self))
+        if step != 1 or stop <= start:
+            raise ValueError("expected a nonempty contiguous window")
+        index = bisect_right(self.ends, start)
+        parts = []
+        while start < stop:
+            offset = self.ends[index - 1] if index else 0
+            parts.append(self.maps[index][start - offset:stop - offset])
+            start = self.ends[index]
+            index += 1
+        return parts[0] if len(parts) == 1 else np.concatenate(parts)

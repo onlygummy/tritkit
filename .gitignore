@@ -11,3 +11,4 @@ build/
 /benchmarks/runs/
 /benchmarks/results/
 
+/.cache/
