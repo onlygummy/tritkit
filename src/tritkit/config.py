@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from .errors import ConfigError
 
@@ -88,9 +89,14 @@ class TrainConfig:
     weight_decay: float = 0.1
     grad_clip: float = 1.0
     eval_interval: int = 250
+    # Maximum number of effective batches of distinct windows per evaluation,
+    # independent of the runtime microbatch size.
     eval_batches: int = 20
     checkpoint_interval: int = 500
     seed: int = 1337
+    # Cover all full nonoverlapping windows once per epoch by default.
+    # "random" retains the with-replacement sampler for experiments.
+    sampling: Literal["epoch", "random"] = "epoch"
     # Tokens scored per cross-entropy slice. Zero scores a whole batch at
     # once; the slice keeps the logit matrix out of the step's peak memory.
     ce_chunk: int = 2048
@@ -132,6 +138,8 @@ class TrainConfig:
             raise ConfigError(f"grad_clip must be positive, got {self.grad_clip}")
         if self.eval_interval < 1 or self.eval_batches < 1:
             raise ConfigError("eval_interval and eval_batches must be positive")
+        if self.sampling not in ("epoch", "random"):
+            raise ConfigError("sampling must be 'epoch' or 'random'")
         if self.checkpoint_interval < 1:
             raise ConfigError("checkpoint_interval must be positive")
         if self.ce_chunk < 0:

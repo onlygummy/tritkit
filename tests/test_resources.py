@@ -141,14 +141,16 @@ def test_bf16_probe_error_keeps_t4_on_cuda(monkeypatch):
         raise TypeError("unexpected keyword argument 'including_emulation'")
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (7, 5))
     monkeypatch.setattr(
-        torch.cuda, "mem_get_info", lambda: (15_530_000_000, 15_640_000_000)
+        torch.cuda, "mem_get_info", lambda index: (15_530_000_000, 15_640_000_000)
     )
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index: "Tesla T4")
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", fail_probe)
 
-    with pytest.warns(RuntimeWarning, match="Using CUDA FP32"):
+    with pytest.warns(RuntimeWarning, match="Using CUDA FP16"):
         gpu = resources.probe_gpu()
     plan = resources.plan_for(CPU, gpu)
     assert gpu.free_gb == 15.53
-    assert (plan.device, plan.dtype) == ("cuda", "fp32")
+    assert (plan.device, plan.dtype) == ("cuda", "fp16")

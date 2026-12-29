@@ -22,6 +22,8 @@ import os
 import warnings
 from dataclasses import dataclass, replace
 
+from ..config import ModelConfig, TrainConfig
+
 try:  # optional: fall back to conservative guesses without it
     import psutil
 except ImportError:  # pragma: no cover - psutil is a declared dependency
@@ -37,6 +39,8 @@ RAM_FLOOR_GB = 0.10
 RAM_WAIT_SECONDS = 30
 RAM_WAIT_TRIES = 10
 VRAM_HEADROOM_GB = 1.5
+VRAM_RESERVE_FRACTION = 0.10
+VRAM_RUNTIME_FLOOR_GB = 0.5
 EFFECTIVE_BATCH = 32
 
 # Between parallel regions a waiting thread either spins or sleeps. Spinning
@@ -63,6 +67,7 @@ class GpuProbe:
     total_gb: float | None = None
     free_gb: float | None = None
     bf16: bool = False
+    fp16: bool = False
 
 
 def probe_cpu() -> CpuProbe:
@@ -95,19 +100,29 @@ def probe_gpu() -> GpuProbe:
     try:
         if not torch.cuda.is_available():
             return GpuProbe(available=False)
-        free, total = torch.cuda.mem_get_info()
-        name = torch.cuda.get_device_name(0)
+        # Match the device behind torch.device("cuda"), not always device 0.
+        index = torch.cuda.current_device()
+        free, total = torch.cuda.mem_get_info(index)
+        name = torch.cuda.get_device_name(index)
     except Exception as error:
         warnings.warn(
             f"CUDA probe failed. Using CPU: {error}", RuntimeWarning, stacklevel=2
         )
         return GpuProbe(available=False)
 
+    # CUDA FP16 is natively supported on compute capability 5.3 and later.
+    # A probe failure is not proof of support, so retain FP32 in that case.
+    try:
+        fp16 = torch.cuda.get_device_capability(index) >= (5, 3)
+    except Exception:
+        fp16 = False
+
     try:
         bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
     except Exception as error:
+        fallback = "FP16" if fp16 else "FP32"
         warnings.warn(
-            f"Could not check BF16 support on {name}. Using CUDA FP32: {error}",
+            f"Could not check BF16 support on {name}. Using CUDA {fallback}: {error}",
             RuntimeWarning,
             stacklevel=2,
         )
@@ -117,6 +132,7 @@ def probe_gpu() -> GpuProbe:
         available=True,
         name=name,
         bf16=bf16,
+        fp16=fp16,
         total_gb=total / 1e9,
         free_gb=free / 1e9,
     )
@@ -133,6 +149,7 @@ class Plan:
     grad_accum: int
     dtype: str
     priority: str
+    diagnostic: str | None = None
 
     @property
     def use_cuda(self) -> bool:
@@ -154,9 +171,54 @@ def choose_threads(cpu: CpuProbe) -> int:
 def _choose_device(gpu: GpuProbe | None) -> tuple[str, str]:
     if gpu is None or not gpu.available:
         return "cpu", "fp32"
-    if gpu.free_gb is not None and gpu.free_gb < VRAM_HEADROOM_GB:
+    if gpu.free_gb is None or gpu.free_gb < VRAM_HEADROOM_GB:
         return "cpu", "fp32"
-    return "cuda", "bf16" if gpu.bf16 else "fp32"
+    dtype = "bf16" if gpu.bf16 else "fp16" if gpu.fp16 else "fp32"
+    return "cuda", dtype
+
+
+def estimate_vram_bytes(
+    model_cfg: ModelConfig, train_cfg: TrainConfig, micro: int, dtype: str
+) -> int:
+    """Rough peak budget, not an allocator/kernel-specific guarantee.
+
+    Keep fp32 master weights, gradients and AdamW moments in the estimate;
+    QAT caches and STE copies are also dense during training. Conservatively
+    budget unfused attention intermediates and the FP32 chunked loss, even
+    when a CUDA kernel may in practice use less memory.
+    """
+    from ..presets import estimate
+
+    est = estimate(model_cfg, train=train_cfg)
+    d, t, n, h, v = (
+        model_cfg.d_model,
+        model_cfg.block_size,
+        model_cfg.n_layers,
+        model_cfg.n_heads,
+        model_cfg.vocab_size,
+    )
+    compute_bytes = 4 if dtype == "fp32" else 2
+    # AdamW may use foreach temporaries (one parameter-sized set).
+    static = est.training_base_bytes + 4 * est.parameters
+    # Cached fake weights and STE/autocast copies remain dense, not packed.
+    qat = 12 * est.ternary_parameters
+    activations = micro * n * (24 * t * d + 2 * h * t * t) * compute_bytes
+    # RoPE buffers are stored in FP32.
+    rotary = 4 * n * t * (d // h)
+    rows = micro * t
+    if train_cfg.ce_chunk:
+        rows = min(rows, train_cfg.ce_chunk)
+    # Loss and its custom backward may construct FP32 logits/probabilities.
+    logits = rows * v * 4 * 3
+    return static + qat + activations + rotary + logits
+
+
+def _divisor_at_most(effective: int, micro: int) -> int:
+    """Largest divisor of effective no greater than micro (at least one)."""
+    micro = max(1, min(micro, effective))
+    while effective % micro:
+        micro -= 1
+    return micro
 
 
 def plan_for(
@@ -165,24 +227,57 @@ def plan_for(
     *,
     effective_batch: int = EFFECTIVE_BATCH,
     batch_size: int | None = None,
+    model_cfg: ModelConfig | None = None,
+    train_cfg: TrainConfig | None = None,
+    gpu_batch_size: int | None = None,
 ) -> Plan:
-    """Pick resources for a training run.
+    """Pick a feasible starting resource plan and preserve the effective batch.
 
-    `effective_batch` and `batch_size` come from `TrainConfig`. The micro
-    batch is clamped to the effective batch, so the accumulation count is
-    always at least one and the product is preserved.
+    On CUDA, where model/train settings are available, fit a microbatch
+    against a conservative memory estimate and measured free VRAM. A CUDA
+    estimate is not a guarantee: kernels, allocator fragmentation, and
+    other processes can change actual peak memory. Runtime OOM retries remain
+    necessary. The CPU batch cap applies on a CPU fallback.
     """
     threads = _policy_threads(cpu)
     device, dtype = _choose_device(gpu)
-    micro = max(1, min(batch_size or effective_batch, effective_batch))
-    accum = max(1, effective_batch // micro)
+    micro = _divisor_at_most(effective_batch, batch_size or effective_batch)
+    diagnostic = None
+    if device == "cuda" and gpu is not None and model_cfg is not None:
+        train = train_cfg or TrainConfig()
+        # Leave space for the CUDA runtime, allocator, and other processes.
+        free = gpu.free_gb
+        assert free is not None
+        reserve = max(VRAM_HEADROOM_GB, (gpu.total_gb or free) * VRAM_RESERVE_FRACTION)
+        budget = max(0, free - reserve) * 1e9
+        candidate = _divisor_at_most(effective_batch, gpu_batch_size or micro)
+        required = estimate_vram_bytes(model_cfg, train, candidate, dtype)
+        while required > budget and candidate > 1:
+            candidate = _divisor_at_most(effective_batch, candidate - 1)
+            required = estimate_vram_bytes(model_cfg, train, candidate, dtype)
+        if required <= budget:
+            micro = candidate
+            diagnostic = (
+                f"VRAM estimate {required / 1e9:.2f} GB for microbatch {micro}, "
+                f"{free:.2f} GB free ({reserve:.2f} GB reserved); not a guarantee"
+            )
+        else:
+            device, dtype = "cpu", "fp32"
+            diagnostic = (
+                f"CUDA skipped: estimated minimum {required / 1e9:.2f} GB "
+                f"exceeds {budget / 1e9:.2f} GB VRAM budget"
+            )
+    elif device == "cpu" and gpu is not None and gpu.available:
+        diagnostic = "CUDA skipped: inadequate or unknown free VRAM"
+
     return Plan(
         threads=threads,
         device=device,
         batch_size=micro,
-        grad_accum=accum,
+        grad_accum=effective_batch // micro,
         dtype=dtype,
         priority="below_normal",
+        diagnostic=diagnostic,
     )
 
 
@@ -304,4 +399,27 @@ def throttle_if_low_ram(plan: Plan, peak_gb: float | None = None) -> Plan | None
     if available is None or available >= need_free_gb(peak_gb):
         return None
 
+    return shrink_micro_batch(plan)
+
+
+def available_vram_gb() -> float | None:
+    """Free VRAM plus cached allocator space that this process can reuse."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        free, _ = torch.cuda.mem_get_info()
+        reusable = max(0, torch.cuda.memory_reserved() - torch.cuda.memory_allocated())
+        return (free + reusable) / 1e9
+    except Exception:
+        return None
+
+
+def throttle_if_low_vram(plan: Plan) -> Plan | None:
+    if not plan.use_cuda or plan.batch_size <= 1:
+        return None
+    available = available_vram_gb()
+    if available is None or available >= VRAM_RUNTIME_FLOOR_GB:
+        return None
     return shrink_micro_batch(plan)

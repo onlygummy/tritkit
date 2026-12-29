@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 from ..config import ModelConfig, TrainConfig
+from ..data.batching import EpochSampler
 from ..data.tokenizer import Tokenizer
 from ..errors import CheckpointError, OutOfMemoryError
 from ..model import GPT, quantize
@@ -23,7 +24,8 @@ from . import artifacts, engine, reporting, resume
 from .checkpoint import load as load_checkpoint
 from .checkpoint import metadata as checkpoint_metadata
 from .metadata import STEP, VAL_LOSS
-from .optimize import make_optimizer
+from .metrics import Metrics
+from .optimize import fp16_fallback, make_optimizer
 from .progress import Progress
 from .resources import Plan
 
@@ -37,6 +39,19 @@ class Outcome:
     params: int
     elapsed: float
     test_loss: float | None = None
+    best_step: int = 0
+    best_val_loss: float = float("nan")
+    final_val_loss: float = float("nan")
+
+    @property
+    def completed_step(self) -> int:
+        """Number of successfully completed optimizer updates."""
+        return self.step
+
+    @property
+    def exported_val_loss(self) -> float:
+        """Validation loss measured on the serialized checkpoint itself."""
+        return self.val_loss
 
 
 def fit(
@@ -61,9 +76,12 @@ def fit(
     best_path = Path(best_path)
     resume_path = Path(resume_path)
 
+    if cfg.resume:
+        artifacts.restore_pair(checkpoint_path, best_path, resume_path)
     continuing = _can_resume(cfg, checkpoint_path, resume_path, fingerprint)
-    if not continuing and any(
-        path.exists() for path in (checkpoint_path, best_path, resume_path)
+    if not continuing and (
+        artifacts.has_pair(resume_path)
+        or any(path.exists() for path in (checkpoint_path, best_path, resume_path))
     ):
         reason = reporting.resume_reason(
             cfg, checkpoint_path, resume_path, fingerprint, model_cfg, tokenizer
@@ -75,7 +93,7 @@ def fit(
     resumed = None
     ckpt = None
     if continuing:
-        ckpt = load_checkpoint(checkpoint_path, device, ternary_group=cfg.ternary_group)
+        ckpt = _load_model_checkpoint(checkpoint_path, device, cfg.ternary_group)
         model = ckpt.model
         optimizer = make_optimizer(model, cfg.lr, cfg.weight_decay)
         resumed = resume.load(
@@ -92,10 +110,17 @@ def fit(
 
     if not continuing:
         seed_everything(cfg.seed)
-        model = _build(model_cfg, device, cfg.ternary_group)
+        try:
+            model = _build(model_cfg, device, cfg.ternary_group)
+        except RuntimeError as error:
+            if not engine._out_of_memory(error):
+                raise
+            raise OutOfMemoryError(
+                "Not enough memory to load the model. Choose a smaller model or more memory."
+            ) from error
         optimizer = make_optimizer(model, cfg.lr, cfg.weight_decay)
         best_path.unlink(missing_ok=True)
-        resume.discard(resume_path)
+        artifacts.discard_pair(resume_path)
         step = 0
         best = artifacts.Best()
         resumed = None
@@ -106,7 +131,9 @@ def fit(
 
     # The weights are ternary from the first step, so the loss curve is the
     # curve of the model that will be shipped, not of a float one.
-    quantize.set_qat(True)
+    quantize.set_qat(model, True)
+    if plan.dtype == "fp16" and fp16_fallback(optimizer):
+        plan = replace(plan, dtype="fp32")
     rng = np.random.default_rng(cfg.seed)
     # Separate stream: evaluation draws batches too, and mixing that into the
     # training generator would make the training data order depend on how
@@ -114,8 +141,24 @@ def fit(
     eval_rng = np.random.default_rng(cfg.seed + 1)
     if resumed is not None:
         resume.restore_streams(resumed, rng, eval_rng)
+    train_sampler = (
+        EpochSampler(
+            len(train_data),
+            model_cfg.block_size,
+            cfg.seed,
+            position=step * cfg.effective_batch,
+        )
+        if cfg.sampling == "epoch"
+        else rng
+    )
 
     step_tokens = reporting.tokens_per_step(plan, model_cfg)
+    journal = Metrics(
+        checkpoint_path.parent / "metrics.jsonl",
+        tokens_per_step=step_tokens,
+        resume_step=step if resumed is not None else None,
+    )
+    journal.record("resume" if resumed is not None else "start", step, plan=plan)
     lines = reporting.startup_lines(
         params=model.num_params(),
         model_cfg=model_cfg,
@@ -130,14 +173,9 @@ def fit(
     for line in lines:
         print(line)
 
-    last_val = float("nan")
-    if resumed is None:
-        val_loss = engine.evaluate(
-            model, val_data, model_cfg, cfg, plan, device, eval_rng
-        )
-        last_val = val_loss
-        reporting.log_eval(0, float("nan"), val_loss, cfg.max_steps)
-
+    last_val = ckpt.val_loss if ckpt is not None else float("nan")
+    last_val_step: int | None = step if last_val == last_val else None
+    last_lr: float | None = None
     progress = Progress(
         cfg.max_steps,
         start_step=step,
@@ -145,10 +183,51 @@ def fit(
         enabled=cfg.progress,
     )
     peak_gb = 0.0
-    current_step = step
+    completed_step = step
     last_train_loss = float("nan")
     updating = False
+
+    def save_pair(
+        model, optimizer, step: int, val_loss: float, progress: Progress | None = None
+    ):
+        # A previous validation belongs to older weights, not this checkpoint.
+        # Mark unevaluated checkpoints explicitly instead of promoting them
+        # on resume with a stale (possibly baseline) validation score.
+        checkpoint_val = val_loss if last_val_step == step else float("nan")
+        artifacts.save_pair(
+            model,
+            optimizer,
+            model_cfg,
+            tokenizer,
+            cfg,
+            rng,
+            eval_rng,
+            step,
+            checkpoint_val,
+            checkpoint_path,
+            best_path,
+            resume_path,
+            fingerprint,
+            mode=mode,
+            progress=progress,
+        )
+        journal.record(
+            "checkpoint",
+            step,
+            plan=plan,
+            val_loss=val_loss if last_val_step == step else None,
+            checkpoint_step=step,
+        )
+
     try:
+        if resumed is None:
+            val_loss = engine.evaluate(
+                model, val_data, model_cfg, cfg, plan, device, eval_rng
+            )
+            last_val = val_loss
+            last_val_step = 0
+            reporting.log_eval(0, float("nan"), val_loss, cfg.max_steps)
+            journal.record("validation", 0, plan=plan, val_loss=val_loss)
         with progress:
             for current_step in range(step + 1, cfg.max_steps + 1):
                 plan, peak_gb = engine.maybe_throttle(
@@ -174,12 +253,19 @@ def fit(
                     cfg,
                     plan,
                     device,
-                    rng,
+                    train_sampler,
                     progress=progress,
                 )
+                # The loop index denotes the attempted update, not a commit.
+                # A failed or interrupted update is never serialized.
+                completed_step = current_step
                 updating = False
                 last_train_loss = train_loss
+                last_lr = lr
                 progress.update(current_step, train_loss, lr)
+                journal.record(
+                    "train", completed_step, plan=plan, train_loss=train_loss, lr=lr
+                )
                 if current_step == 1:
                     engine.report_memory(progress)
 
@@ -194,6 +280,15 @@ def fit(
                         eval_rng,
                     )
                     last_val = val_loss
+                    last_val_step = completed_step
+                    journal.record(
+                        "validation",
+                        completed_step,
+                        plan=plan,
+                        train_loss=train_loss,
+                        val_loss=val_loss,
+                        lr=lr,
+                    )
                     is_best = best.offer(current_step, val_loss)
                     reporting.log_eval(
                         current_step,
@@ -220,29 +315,9 @@ def fit(
                     current_step % cfg.checkpoint_interval == 0
                     and current_step != cfg.max_steps
                 ):
-                    artifacts.save(
-                        model,
-                        model_cfg,
-                        tokenizer,
-                        cfg,
-                        current_step,
-                        last_val,
-                        checkpoint_path,
-                        fingerprint,
-                        mode=mode,
-                        progress=progress,
-                    )
-                    artifacts.save_resume(
-                        model,
-                        optimizer,
-                        rng,
-                        eval_rng,
-                        current_step,
-                        resume_path,
-                        fingerprint,
-                    )
+                    save_pair(model, optimizer, completed_step, last_val, progress)
 
-            if cfg.max_steps % cfg.eval_interval:
+            if cfg.max_steps % cfg.eval_interval or step == cfg.max_steps:
                 val_loss = engine.evaluate(
                     model,
                     val_data,
@@ -253,6 +328,15 @@ def fit(
                     eval_rng,
                 )
                 last_val = val_loss
+                last_val_step = completed_step
+                journal.record(
+                    "validation",
+                    completed_step,
+                    plan=plan,
+                    train_loss=last_train_loss,
+                    val_loss=val_loss,
+                    lr=last_lr,
+                )
                 is_best = best.offer(cfg.max_steps, val_loss)
                 reporting.log_eval(
                     cfg.max_steps,
@@ -276,116 +360,119 @@ def fit(
                         progress=progress,
                     )
     except KeyboardInterrupt:
-        if updating:
+        if updating or completed_step == 0:
             print(
-                "Interrupted during an update. The previous saved state was preserved.",
+                "Interrupted before a safe checkpoint. Any previously saved state was preserved.",
                 file=sys.stderr,
             )
             raise
         val_loss = _fallback_val(last_val, resumed, checkpoint_path)
-        artifacts.save(
-            model,
-            model_cfg,
-            tokenizer,
-            cfg,
-            current_step,
-            val_loss,
-            checkpoint_path,
-            fingerprint,
-            mode=mode,
-        )
-        artifacts.save_resume(
-            model,
-            optimizer,
-            rng,
-            eval_rng,
-            current_step,
-            resume_path,
-            fingerprint,
-        )
+        save_pair(model, optimizer, completed_step, val_loss)
         print(
-            f"interrupted at step {current_step}/{cfg.max_steps} - checkpoint "
+            f"interrupted at step {completed_step}/{cfg.max_steps} - checkpoint "
             "and resume state saved; rerun the same command to continue",
             file=sys.stderr,
         )
         raise
     except engine.MemoryExhausted as error:
-        if updating:
+        if updating or completed_step == 0:
             raise OutOfMemoryError(
-                f"{error} The previous saved state was preserved."
+                f"{error} Any previously saved state was preserved."
             ) from error
         val_loss = _fallback_val(last_val, resumed, checkpoint_path)
-        artifacts.save(
-            model,
-            model_cfg,
-            tokenizer,
-            cfg,
-            current_step,
-            val_loss,
-            checkpoint_path,
-            fingerprint,
-            mode=mode,
-        )
-        artifacts.save_resume(
-            model,
-            optimizer,
-            rng,
-            eval_rng,
-            current_step,
-            resume_path,
-            fingerprint,
-        )
+        save_pair(model, optimizer, completed_step, val_loss)
         raise OutOfMemoryError(
-            f"{error} Step {current_step}/{cfg.max_steps}: checkpoint and "
+            f"{error} Step {completed_step}/{cfg.max_steps}: checkpoint and "
             "resume state are saved; close other programs and call "
             "tritkit.pretrain() again to resume."
         ) from None
 
     elapsed = time.perf_counter() - started
-    final_step = cfg.max_steps
+    final_step = completed_step
     final_val = _fallback_val(last_val, resumed, checkpoint_path)
-    artifacts.save(
-        model,
-        model_cfg,
-        tokenizer,
-        cfg,
-        final_step,
-        final_val,
-        checkpoint_path,
-        fingerprint,
-        mode=mode,
-    )
-    resume.discard(resume_path)
-    artifacts.promote_best(
-        best,
-        best_path,
-        checkpoint_path,
-        final_step,
-    )
+    # Commit the final optimizer state before selecting the best artifact.
+    # An interrupted final evaluation can then recover this generation.
+    save_pair(model, optimizer, final_step, final_val)
+    artifacts.promote_best(best, best_path, checkpoint_path, final_step)
+    selected_step = best.step or final_step
+    selected_val = best.loss if best.step else final_val
 
-    print(
-        f"done {format_duration(elapsed)} | val {final_val:.4f} | "
-        f"checkpoint {checkpoint_path.name}"
-    )
-    test_loss = None
-    if test_data is not None:
-        test_loss = engine.evaluate(
-            model,
-            test_data,
+    params = model.num_params()
+    # Evaluate the quantized artifact and its serialized embedding rather
+    # than the float master weights from the final optimizer step. Recreate
+    # the validation stream from its original seed; resource-aware slicing
+    # must not change the held-out windows.
+    del model, optimizer, ckpt
+    selected = _load_model_checkpoint(checkpoint_path, device, cfg.ternary_group)
+    try:
+        exported_val = engine.evaluate(
+            selected.model,
+            val_data,
             model_cfg,
             cfg,
             plan,
             device,
-            np.random.default_rng(cfg.seed + 2),
+            np.random.default_rng(cfg.seed + 1),
         )
-        print(f"test loss {test_loss:.4f}")
+        test_loss = None
+        if test_data is not None:
+            test_loss = engine.evaluate(
+                selected.model,
+                test_data,
+                model_cfg,
+                cfg,
+                plan,
+                device,
+                np.random.default_rng(cfg.seed + 2),
+            )
+            print(f"test loss {test_loss:.4f}")
+    except engine.MemoryExhausted as error:
+        raise OutOfMemoryError(
+            f"{error} The completed training state was preserved; rerun to finish evaluation."
+        ) from error
+    journal.record(
+        "checkpoint",
+        final_step,
+        plan=plan,
+        val_loss=exported_val,
+        checkpoint_step=selected_step,
+    )
+    if test_loss is not None:
+        journal.record(
+            "test",
+            final_step,
+            plan=plan,
+            val_loss=exported_val,
+            test_loss=test_loss,
+            checkpoint_step=selected_step,
+        )
+    print(
+        f"done {format_duration(elapsed)} | final val {final_val:.4f} | "
+        f"checkpoint {checkpoint_path.name} step {selected_step} "
+        f"selection val {selected_val:.4f} exported val {exported_val:.4f}"
+    )
+    artifacts.discard_pair(resume_path)
     return Outcome(
         step=final_step,
-        val_loss=final_val,
-        params=model.num_params(),
+        val_loss=exported_val,
+        params=params,
         elapsed=elapsed,
         test_loss=test_loss,
+        best_step=selected_step,
+        best_val_loss=selected_val,
+        final_val_loss=final_val,
     )
+
+
+def _load_model_checkpoint(path: Path, device: str, ternary_group: int):
+    try:
+        return load_checkpoint(path, device, ternary_group=ternary_group)
+    except RuntimeError as error:
+        if not engine._out_of_memory(error):
+            raise
+        raise OutOfMemoryError(
+            "Not enough memory to load the checkpoint. Free memory and rerun."
+        ) from error
 
 
 def _can_resume(

@@ -74,7 +74,7 @@ def save(
         schema.TRAIN_CONFIG: json.dumps(train_config, sort_keys=True),
         schema.TOKENIZER: json.dumps(tokenizer.to_dict()),
         schema.STEP: str(step),
-        schema.VAL_LOSS: f"{val_loss:.6f}",
+        schema.VAL_LOSS: repr(float(val_loss)),
     }
     if fingerprint:
         metadata[schema.FINGERPRINT] = fingerprint
@@ -149,7 +149,6 @@ def load(
         raise CheckpointError("Expected a byte-level BPE tokenizer")
     tokenizer = BPETokenizer.from_dict(payload)
 
-    quantize.set_qat(False)
     if schema.QUANTIZED in meta:
         marker = meta[schema.QUANTIZED]
         try:

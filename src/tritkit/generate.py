@@ -49,7 +49,8 @@ class Generator:
     `generate()` builds one internally for a single prompt. Reuse this object
     when asking several prompts so the checkpoint is loaded only once. Each
     call treats its prompt as a fresh request; earlier prompts are not kept as
-    context.
+    context. The optional key/value cache (enabled by default) accelerates
+    decoding before the context starts sliding.
     """
 
     def __init__(
@@ -61,6 +62,7 @@ class Generator:
         top_k: int | None = None,
         seed: int | None = None,
         device: str = "cpu",
+        use_cache: bool = True,
     ) -> None:
         _validate_options(max_new_tokens, temperature, top_k)
 
@@ -81,6 +83,7 @@ class Generator:
         self._top_k = top_k
         self._seed = seed
         self._device = device
+        self._use_cache = use_cache
 
     def __call__(self, prompt: str = "") -> str:
         """Return an answer for one prompt, independent of earlier calls."""
@@ -102,13 +105,28 @@ class Generator:
             generator.manual_seed(self._seed)
 
         generated: list[int] = []
+        cache = None
         with torch.no_grad():
             for _ in range(self._max_new_tokens):
-                window = tokens[-self._block_size :]
-                input_ids = torch.tensor([window], dtype=torch.long, device=device_obj)
-                logits, _ = self._model(input_ids)
+                if self._use_cache and len(tokens) <= self._block_size:
+                    window = tokens if cache is None else tokens[-1:]
+                    input_ids = torch.tensor(
+                        [window], dtype=torch.long, device=device_obj
+                    )
+                    logits, cache = self._model.next_logits_cached(input_ids, cache)
+                else:
+                    # Once the context slides, the old prefix is no longer
+                    # valid. Recompute the cropped window with RoPE from zero.
+                    # Later sliding windows must also be recomputed, so there
+                    # is no reason to construct another cache here.
+                    cache = None
+                    window = tokens[-self._block_size :]
+                    input_ids = torch.tensor(
+                        [window], dtype=torch.long, device=device_obj
+                    )
+                    logits = self._model.next_logits(input_ids)
                 next_id = _pick_token(
-                    logits[0, -1], self._temperature, self._top_k, generator
+                    logits[0], self._temperature, self._top_k, generator
                 )
                 if next_id == self._stop_id:
                     break
@@ -126,6 +144,7 @@ def generate(
     top_k: int | None = None,
     seed: int | None = None,
     device: str = "cpu",
+    use_cache: bool = True,
 ) -> str:
     """Generate a continuation from a checkpoint.
 
@@ -134,7 +153,9 @@ def generate(
     `temperature=0` is greedy decoding. A positive temperature samples; pass
     `seed` for reproducible samples and `top_k` to restrict the candidates.
     For several independent prompts, reuse `Generator` so the checkpoint is
-    loaded once.
+    loaded once. Set ``use_cache=False`` to disable the key/value cache
+    and recompute each context window. Overflow always recomputes the window
+    with positions starting from zero, matching uncached context semantics.
     """
     _validate_prompt(prompt)
     return Generator(
@@ -144,4 +165,5 @@ def generate(
         top_k=top_k,
         seed=seed,
         device=device,
+        use_cache=use_cache,
     )(prompt)

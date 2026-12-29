@@ -1,33 +1,86 @@
-# Training benchmark on CPU
+# Training benchmark
 
-`benchmarks/bench_train.py` measures training time and process RAM for one tritkit run. The page records one completed run on the development machine.
+`benchmarks/bench_train.py` measures training time, process RAM and, when CUDA
+is used, peak allocated/reserved VRAM for one TritKit run. Use the same
+prepared data, seed, model, batch policy and host to make comparisons.
 
 ## Benchmark script
 
-Run it from the repository root:
+Run from the repository root:
 
 ```sh
+# A fast pretraining smoke run with all QAT projections aligned
 uv run python benchmarks/bench_train.py
-```
 
-Options and defaults:
+# A larger, aligned preset and explicit data/budget
+uv run python benchmarks/bench_train.py --preset micro --data ./data --tokens 819200 --batch-size 4
+```
 
 | Flag | Default | Sets |
 | --- | --- | --- |
-| `--data` | `data` | Input corpus directory |
-| `--tokens` | `819200` | Training token budget |
+| `--data` | `example/smoke-corpus.txt` | Local input file or directory |
+| `--tokens` | `32000` | Training token budget |
+| `--preset` | `nano` | Real aligned model preset |
 | `--effective-batch` | `32` | Effective batch size |
-| `--d-model` | `128` | Model width |
-| `--n-layers` | `4` | Number of layers |
-| `--n-heads` | `4` | Number of attention heads |
-| `--block-size` | `256` | Context length in tokens |
-| `--vocab-size` | `4096` | Tokenizer vocabulary size |
+| `--batch-size` | Effective batch | Requested microbatch |
+| `--d-model` | Preset width | Model width (must be divisible by 256) |
+| `--n-layers` | Preset layers | Number of layers |
+| `--n-heads` | Preset heads | Number of attention heads |
+| `--block-size` | Preset context | Context length in tokens |
+| `--vocab-size` | Preset vocabulary | Tokenizer vocabulary target |
 | `--output` | `benchmarks/runs` | Model artifacts per run |
 | `--results` | `benchmarks/results` | JSON result per run |
 
-The script lives outside `src/`, so the wheel does not include it. It measures training only: `export=()` disables GGUF and ONNX export, and `resume=False` disables resume. It records wall time around `tritkit.pretrain()` and keeps `RunResult.elapsed`, which times the training loop only. The difference between them is data preparation, startup and held-out evaluation. Process RSS (resident set size) is sampled with psutil every 50 ms in a background thread, and the minimum and maximum values go into the result.
+The script lives outside `src/`, so the wheel does not include it. It disables
+GGUF export and automatic resume to measure a fresh training run. Width must
+be divisible by the default ternary group size (256): the historical width of
+128 left several projections unquantized and is not representative of a fully
+ternary preset.
 
-Each run writes model artifacts to `benchmarks/runs/<timestamp>/` and a JSON result to `benchmarks/results/bench-<timestamp>.json`. Both directories are gitignored.
+Each run writes model artifacts and `metrics.jsonl` to
+`benchmarks/runs/<timestamp>/` and a JSON summary to
+`benchmarks/results/bench-<timestamp>.json`. Both directories are gitignored.
+The summary uses the actual `RunResult.processed_tokens` instead of assuming
+the requested budget was consumed exactly. It reports wall time and training
+loop time separately, throughput for both, hardware and software versions,
+the observed device/precision/batch plan, and RSS sampled every 50 ms.
+CUDA peak allocator counters are reported in bytes when observed; absent GPU
+measurements are not represented as zero or estimated speed.
+
+## CPU smoke baseline (2026-12-29)
+
+Measured on the integrated development changes based on commit `6597065`
+with the updated checkpoint, resource planner, epoch sampling and metrics.
+This is one short smoke test, not a model-quality or GPU performance comparison.
+
+Command: `python benchmarks/bench_train.py --preset nano` using Python 3.12.16,
+PyTorch 2.16.0+cpu, Linux x86_64 on an AMD EPYC 9V74 virtual machine with 9
+visible CPU cores, 9.73 GiB RAM and six TritKit training threads. No CUDA
+device was available. The nano model, with all QAT projections aligned, used a fitted vocabulary
+and the bundled synthetic Thai text file.
+
+| Metric | Value |
+| --- | --- |
+| Actual parameters | 1,701,888 |
+| Train / validation / test corpus tokens | 32,030 / 287 / 259 |
+| Requested / processed training tokens | 32,000 / 32,768 |
+| Optimizer updates | 4 |
+| Effective / microbatch | 32 / 32 |
+| Training loop time | 4.965 s |
+| Wall time | 6.108 s |
+| Training loop throughput | 6,600 tokens/s |
+| End-to-end throughput | 5,365 tokens/s |
+| Sampled peak process RSS | 1,033.4 MiB |
+| Validation loss, initial → final | 6.2942 → 5.2075 |
+| Selected checkpoint validation loss | 5.2073 |
+| Held-out test loss | 5.2203 |
+| CUDA / peak VRAM | Not measured (CPU run) |
+
+The two held-out splits are intentionally tiny for a fast smoke test; the
+loss values do not establish language quality. GPU benchmarks should run
+the same preset, data and token budget on their own hardware (for example
+Colab T4, or a BF16-capable GPU), and report measured results independently.
+Do not extrapolate throughput from this one shared-CPU run.
 
 ## Historical results
 

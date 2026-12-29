@@ -42,6 +42,22 @@ jobs:
           else
             uv sync --locked
           fi
+      - name: Install pinned llama.cpp integration runtime
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          version=b13792
+          root="$RUNNER_TEMP/llama.cpp"
+          mkdir -p "$root"
+          curl --fail --location --retry 2 \
+            "https://github.com/ggml-org/llama.cpp/releases/download/$version/llama-$version-bin-ubuntu-x64.tar.gz" \
+            --output "$root/llama.tar.gz"
+          echo "7529fb6e7737c5cabea88703ca02d604482d3557c81c079ae6a5c9054fac32b5  $root/llama.tar.gz" | sha256sum --check
+          tar -xzf "$root/llama.tar.gz" -C "$root"
+          executable="$root/llama-$version/llama-completion"
+          test -x "$executable"
+          echo "TRITKIT_LLAMA_COMPLETION=$executable" >> "$GITHUB_ENV"
       - run: uv run --no-sync python -m pytest -q
       - run: uv build
 

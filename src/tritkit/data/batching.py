@@ -1,4 +1,4 @@
-"""Read token arrays and cut random training windows.
+"""Read token arrays and cut deterministic training and evaluation windows.
 
 The token files are memory-mapped, so a corpus larger than RAM still works.
 There is no DataLoader on purpose: on Windows each worker re-imports the
@@ -13,6 +13,7 @@ sees exactly the windows a machine that does it in one would see.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -28,10 +29,89 @@ def load_tokens(path: Path) -> np.memmap:
     return np.memmap(path, dtype=np.uint16, mode="r")
 
 
+def full_windows(data_length: int, block_size: int) -> int:
+    """Complete, disjoint next-token target windows in a token stream."""
+    return max(0, (data_length - 1) // block_size)
+
+
+class EpochSampler:
+    """Shuffle full windows once per epoch, independent of runtime batching.
+
+    The seed and total number of windows already processed identify the next
+    window exactly. A resumed run reconstructs that position from the number
+    of completed optimizer updates rather than serializing a permutation.
+    Only the current epoch's permutation is cached. A trailing partial
+    window (fewer than `block_size` targets) is excluded.
+    """
+
+    def __init__(
+        self, data_length: int, block_size: int, seed: int, *, position: int = 0
+    ) -> None:
+        self.data_length = data_length
+        self.block_size = block_size
+        self.seed = seed
+        self.position = position
+        self.count = full_windows(data_length, block_size)
+        if not self.count:
+            raise DataError(
+                f"data has {data_length} tokens, need at least {block_size + 1}"
+            )
+        if position < 0:
+            raise ValueError("sampler position cannot be negative")
+        self._epoch = -1
+        self._order = np.empty(0, dtype=np.int64)
+
+    def draw(self, count: int) -> np.ndarray:
+        starts = np.empty(count, dtype=np.int64)
+        written = 0
+        while written < count:
+            epoch, offset = divmod(self.position, self.count)
+            if epoch != self._epoch:
+                rng = np.random.default_rng(np.random.SeedSequence([self.seed, epoch]))
+                self._order = rng.permutation(self.count)
+                self._epoch = epoch
+            take = min(count - written, self.count - offset)
+            starts[written : written + take] = (
+                self._order[offset : offset + take] * self.block_size
+            )
+            written += take
+            self.position += take
+        return starts
+
+
+def fixed_eval_starts(
+    data_length: int,
+    block_size: int,
+    count: int,
+    generator: np.random.Generator,
+) -> np.ndarray:
+    """A fixed, bounded sample of distinct complete evaluation windows.
+
+    Copying the generator means evaluation cannot advance its state, so a
+    checkpoint saved later in the run uses the same held-out sample. Different
+    seeds (validation and test) can still select different samples.
+    """
+    available = full_windows(data_length, block_size)
+    if not available:
+        raise DataError(
+            f"data has {data_length} tokens, need at least {block_size + 1}"
+        )
+    rng = deepcopy(generator)
+    selected = rng.choice(available, size=min(count, available), replace=False)
+    return selected * block_size
+
+
 def draw_starts(
-    data: np.memmap, block_size: int, count: int, generator: np.random.Generator
+    data: np.memmap,
+    block_size: int,
+    count: int,
+    generator: np.random.Generator | EpochSampler,
 ) -> np.ndarray:
     """`count` window starts, drawn once per optimizer update."""
+    if isinstance(generator, EpochSampler):
+        if len(data) != generator.data_length or block_size != generator.block_size:
+            raise ValueError("epoch sampler does not match the token stream")
+        return generator.draw(count)
     max_start = len(data) - block_size - 1
     if max_start <= 0:
         raise DataError(f"data has {len(data)} tokens, need at least {block_size + 2}")

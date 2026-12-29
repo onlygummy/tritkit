@@ -1,3 +1,4 @@
+import json
 import math
 from dataclasses import replace
 
@@ -203,7 +204,7 @@ def test_train_step_shrinks_micro_batch_on_out_of_memory(
 
     monkeypatch.setattr(engine, "attempt", flaky)
     monkeypatch.setattr(resources, "machine_is_full", lambda: False)
-    quantize.set_qat(True)
+    quantize.set_qat(model, True)
     loss_value, changed = engine.train_step(
         model, optimizer, data, MODEL_CFG, cfg, plan, "cpu", rng
     )
@@ -224,7 +225,7 @@ def test_train_step_shrinks_micro_batch_on_out_of_memory(
 
 def test_chunked_loss_matches_the_whole_batch_loss():
     model = GPT(MODEL_CFG, ternary_group=16)
-    quantize.set_qat(True)
+    quantize.set_qat(model, True)
     x = torch.randint(0, 16, (2, 8))
     y = torch.randint(0, 16, (2, 8))
     cfg = train_cfg(ce_chunk=7)
@@ -270,3 +271,207 @@ def test_resume_preserves_master_weights_and_final_result(tmp_path, monkeypatch)
     assert actual.keys() == expected.keys()
     for name in expected:
         torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+
+
+def test_best_checkpoint_and_reported_test_loss_use_same_model(tmp_path, monkeypatch):
+    from tritkit.training.checkpoint import load
+
+    cfg = train_cfg(max_steps=2, eval_interval=1)
+    args = fit_args(tmp_path, cfg)
+    values = iter([5.0, 1.0, 2.0])
+    original = engine.evaluate
+    test_data = token_data(2)
+    tested = {}
+    validated = {}
+
+    def evaluate(model, data, *a, **kwargs):
+        if data is test_data:
+            tested.update(
+                (name, p.detach().clone()) for name, p in model.named_parameters()
+            )
+            return original(model, data, *a, **kwargs)
+        try:
+            return next(values)
+        except StopIteration:
+            validated.update(
+                (name, p.detach().clone()) for name, p in model.named_parameters()
+            )
+            return original(model, data, *a, **kwargs)
+
+    monkeypatch.setattr(engine, "evaluate", evaluate)
+    outcome = loop.fit(**args, test_data=test_data)
+    meta = checkpoint_metadata(args["checkpoint_path"])
+    assert outcome.step == outcome.completed_step == 2
+    assert outcome.best_step == int(meta["llm.step"]) == 1
+    assert outcome.best_val_loss == float(meta["llm.val_loss"]) == 1.0
+    assert outcome.final_val_loss == 2.0
+    restored = load(args["checkpoint_path"]).model
+    expected = original(
+        restored,
+        args["val_data"],
+        MODEL_CFG,
+        cfg,
+        args["plan"],
+        "cpu",
+        np.random.default_rng(cfg.seed + 1),
+    )
+    assert outcome.val_loss == outcome.exported_val_loss == expected
+    metrics = [
+        json.loads(line)
+        for line in (tmp_path / "metrics.jsonl").read_text().splitlines()
+    ]
+    assert metrics[-1]["event"] == "test"
+    assert metrics[-1]["step"] == 2 and metrics[-1]["checkpoint_step"] == 1
+    assert metrics[-1]["processed_tokens"] == 32
+    assert metrics[-1]["val_loss"] == outcome.val_loss
+    assert metrics[-1]["test_loss"] == outcome.test_loss
+    for name, p in restored.named_parameters():
+        torch.testing.assert_close(tested[name], p, atol=0, rtol=0)
+        torch.testing.assert_close(validated[name], p, atol=0, rtol=0)
+
+
+def test_interrupt_before_next_update_records_only_completed_steps(
+    tmp_path, monkeypatch
+):
+    cfg = train_cfg(max_steps=3, eval_interval=1, checkpoint_interval=5)
+    args = fit_args(tmp_path, cfg)
+    original = engine.maybe_throttle
+
+    def interrupt(plan, step, *a, **kwargs):
+        if step == 2:
+            raise KeyboardInterrupt
+        return original(plan, step, *a, **kwargs)
+
+    monkeypatch.setattr(engine, "maybe_throttle", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        loop.fit(**args)
+    assert resume.info(args["resume_path"]).step == 1
+    assert checkpoint_metadata(args["checkpoint_path"])["llm.step"] == "1"
+    monkeypatch.setattr(engine, "maybe_throttle", original)
+    outcome = loop.fit(**args)
+    assert outcome.completed_step == 3
+
+
+def test_resume_does_not_promote_unevaluated_checkpoint(tmp_path, monkeypatch):
+    cfg = train_cfg(max_steps=3, eval_interval=5, checkpoint_interval=1)
+    args = fit_args(tmp_path, cfg)
+    original_throttle = engine.maybe_throttle
+    original_evaluate = engine.evaluate
+    validation_calls = 0
+
+    def interrupt(plan, step, *a, **kwargs):
+        if step == 2:
+            raise KeyboardInterrupt
+        return original_throttle(plan, step, *a, **kwargs)
+
+    def evaluate(*a, **kwargs):
+        nonlocal validation_calls
+        validation_calls += 1
+        if validation_calls == 1:
+            return 0.1  # Untrained baseline must never be selected as best.
+        if validation_calls == 2:
+            return 2.0  # Only the final completed update was evaluated.
+        return original_evaluate(*a, **kwargs)
+
+    monkeypatch.setattr(engine, "maybe_throttle", interrupt)
+    monkeypatch.setattr(engine, "evaluate", evaluate)
+    with pytest.raises(KeyboardInterrupt):
+        loop.fit(**args)
+    assert checkpoint_metadata(args["checkpoint_path"])["llm.step"] == "1"
+    assert math.isnan(
+        float(checkpoint_metadata(args["checkpoint_path"])["llm.val_loss"])
+    )
+    assert not args["best_path"].exists()
+    monkeypatch.setattr(engine, "maybe_throttle", original_throttle)
+    outcome = loop.fit(**args)
+    assert outcome.completed_step == outcome.best_step == 3
+    assert outcome.best_val_loss == 2.0
+
+
+@pytest.mark.parametrize("crash_stage", ["before_pointer", "publishing_alias"])
+def test_crash_between_checkpoint_and_resume_recovers_matching_generation(
+    tmp_path, monkeypatch, crash_stage, capsys
+):
+    from safetensors.torch import load_file
+
+    from tritkit.training import artifacts
+
+    cfg = train_cfg(max_steps=3, eval_interval=1, checkpoint_interval=1)
+    reference = fit_args(tmp_path / "continuous", cfg)
+    interrupted = fit_args(tmp_path / "interrupted", cfg)
+    loop.fit(**reference)
+    if crash_stage == "before_pointer":
+        saved = artifacts.save_resume
+
+        def fail_before_pointer(*args, **kwargs):
+            if args[4] == 2:  # step
+                raise OSError("simulated failure staging optimizer state")
+            return saved(*args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(artifacts, "save_resume", fail_before_pointer)
+            with pytest.raises(OSError, match="staging optimizer state"):
+                loop.fit(**interrupted)
+        recovered_step = 1
+        assert checkpoint_metadata(interrupted["checkpoint_path"])["llm.step"] == "1"
+        assert resume.info(interrupted["resume_path"]).step == 1
+    else:
+        saved = artifacts._publish_alias
+        calls = 0
+
+        def fail_alias(source, target):
+            nonlocal calls
+            if target == interrupted["resume_path"]:
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated failure publishing optimizer state")
+            return saved(source, target)
+
+        with monkeypatch.context() as m:
+            m.setattr(artifacts, "_publish_alias", fail_alias)
+            with pytest.raises(OSError, match="publishing optimizer state"):
+                loop.fit(**interrupted)
+        recovered_step = 2
+        # Public filenames are inconsistent, but the committed generation is
+        # intact and must win over the mismatched pair.
+        assert checkpoint_metadata(interrupted["checkpoint_path"])["llm.step"] == "2"
+        assert resume.info(interrupted["resume_path"]).step == 1
+
+    capsys.readouterr()
+    loop.fit(**interrupted)
+    assert f"resumed at step {recovered_step}" in capsys.readouterr().out
+    assert not artifacts.has_pair(interrupted["resume_path"])
+    expected = load_file(reference["checkpoint_path"])
+    actual = load_file(interrupted["checkpoint_path"])
+    assert expected.keys() == actual.keys()
+    for name in expected:
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+
+
+def test_test_evaluation_exhaustion_preserves_completed_training(tmp_path, monkeypatch):
+    from tritkit.training import artifacts
+
+    cfg = train_cfg(max_steps=2, eval_interval=1)
+    args = fit_args(tmp_path, cfg)
+    test_data = token_data(2)
+    original = engine.evaluate
+
+    def fail(model, data, *a, **kwargs):
+        if data is test_data:
+            raise engine.MemoryExhausted("simulated evaluation OOM")
+        return original(model, data, *a, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(engine, "evaluate", fail)
+        with pytest.raises(OutOfMemoryError, match="completed training state"):
+            loop.fit(**args, test_data=test_data)
+    assert artifacts.has_pair(args["resume_path"])
+    assert resume.info(args["resume_path"]).step == 2
+
+    def no_training(*a, **k):
+        pytest.fail("A completed update should not be repeated")
+
+    monkeypatch.setattr(engine, "train_step", no_training)
+    outcome = loop.fit(**args, test_data=test_data)
+    assert outcome.completed_step == 2 and outcome.test_loss is not None
+    assert not artifacts.has_pair(args["resume_path"])
