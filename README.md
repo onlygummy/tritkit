@@ -76,7 +76,7 @@ uv run tritkit pretrain --dataset aisingapore/WangchanLION-Curated --tokens 200M
 Pass a Hub ID, a TXT, JSONL or Parquet file, or a directory containing those files.
 Use one document per line in TXT files. For structured files use one document per row with a `text` or `content` string, or specify
 `--text-field body`. Enable Thai filtering with `--thai`. Use
-`--no-resume` to start over. Omit the generation prompt to enter an interactive loop.
+a new output directory to start over. Omit the generation prompt to enter an interactive loop.
 
 ```python
 from tritkit import DatasetConfig, ModelConfig, TrainConfig, pretrain, generate
