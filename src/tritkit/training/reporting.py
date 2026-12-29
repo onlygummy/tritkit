@@ -71,7 +71,6 @@ def startup_lines(
 ) -> list[str]:
     """The compact run summary printed before training starts."""
     step_tokens = tokens_per_step(plan, model_cfg)
-    epochs = cfg.max_steps * step_tokens / max(1, train_tokens)
     dtype = "bf16" if plan.dtype == "bf16" else "fp32"
     lines = [
         f"model {params:,} parameters | "
@@ -82,7 +81,7 @@ def startup_lines(
         f"batch {plan.batch_size * plan.grad_accum} "
         f"({plan.batch_size} x {plan.grad_accum}) | "
         f"{step_tokens:,} tokens/step",
-        f"schedule {cfg.max_steps:,} steps (~{epochs:.1f} epochs) | "
+        f"schedule {cfg.max_steps:,} steps | "
         f"eval every {cfg.eval_interval} | "
         f"checkpoint every {cfg.checkpoint_interval}",
         f"output {output_dir}",

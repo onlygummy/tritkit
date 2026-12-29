@@ -1,14 +1,4 @@
-"""Export a trained checkpoint to GGUF (llama.cpp) or ONNX.
-
-TritKit GGUF preserves packed ternary values. The portable GGUF and ONNX paths dequantize before
-export. Portable GGUF targets llama.cpp's ``gptneox`` architecture: pre-norm sequential
-blocks, LayerNorm, GELU and RoPE. The model uses adjacent-pair RoPE while
-llama.cpp's GPT-NeoX uses split-half (NEOX) RoPE, so query and key rows are
-permuted per head on export; value rows and projections stay in model order.
-
-Top-level imports stay free of torch, gguf and onnx so importing ``tritkit``
-remains lightweight. Optional packages are loaded only when an export runs.
-"""
+"""Export GPT-NeoX weights as standard TQ1_0 GGUF for llama.cpp."""
 
 from __future__ import annotations
 
@@ -23,10 +13,6 @@ from .errors import ExportError
 GGUF_HINT = (
     "GGUF export requires the 'gguf' package; run 'uv sync' or reinstall tritkit"
 )
-ONNX_HINT = (
-    "ONNX export requires the 'onnx' package; install it with "
-    "'pip install tritkit[export]' or 'uv sync --extra export'"
-)
 
 
 def write_exports(
@@ -38,7 +24,7 @@ def write_exports(
     """Write each requested format for one checkpoint.
 
     Returns a mapping from format name to written path. Files are named after
-    the checkpoint stem (``checkpoint.gguf``, ``checkpoint.onnx``) and written
+    the checkpoint stem (``checkpoint.ternary.gguf``) and written
     atomically: a failure never leaves a partial target file.
     """
     names = normalise_exports(formats)
@@ -51,25 +37,10 @@ def write_exports(
 
     from .training.checkpoint import load as load_checkpoint
 
-    ckpt = None
-    written: dict[str, Path] = {}
-    for name in names:
-        target = output_dir / f"{checkpoint_path.stem}.{name}"
-        if name == "ternary":
-            from .native import write_ternary
-
-            target = target.with_suffix(".ternary.gguf")
-            write_ternary(checkpoint_path, target)
-            written[name] = target
-            continue
-        if ckpt is None:
-            ckpt = load_checkpoint(checkpoint_path)
-        if name == "gguf":
-            _write_gguf(ckpt, target)
-        else:
-            _write_onnx(ckpt, target)
-        written[name] = target
-    return written
+    ckpt = load_checkpoint(checkpoint_path)
+    target = output_dir / f"{checkpoint_path.stem}.ternary.gguf"
+    _write_gguf(ckpt, target)
+    return {"ternary": target}
 
 
 def _require(module: str, message: str):
@@ -128,10 +99,11 @@ def _write_gguf(ckpt, target: Path) -> None:
             f"head dimension {head_dim} must be even for GPT-NeoX RoPE export"
         )
 
-    # All 2-D weights share d_model as a dimension, so one divisibility
-    # check decides whether the whole GGUF uses Q8_0 or stays F32.
-    quantize = d_model % 32 == 0
-    q8 = gguf.GGMLQuantizationType.Q8_0
+    if d_model % 256 or model.blocks[0].attn.qkv.group != 256:
+        raise ExportError(
+            "TQ1_0 requires a width divisible by 256 and ternary_group=256"
+        )
+
     tmp = _temp_path(target)
     writer = None
     try:
@@ -148,15 +120,8 @@ def _write_gguf(ckpt, target: Path) -> None:
         writer.add_rope_dimension_count(head_dim)
         writer.add_rope_freq_base(float(ROPE_BASE))
         writer.add_parallel_residual(False)
-        writer.add_file_type(
-            int(
-                gguf.LlamaFileType.MOSTLY_Q8_0
-                if quantize
-                else gguf.LlamaFileType.ALL_F32
-            )
-        )
-        if quantize:
-            writer.add_quantization_version(gguf.GGML_QUANT_VERSION)
+        writer.add_file_type(int(gguf.LlamaFileType.MOSTLY_TQ1_0))
+        writer.add_quantization_version(gguf.GGML_QUANT_VERSION)
         _add_tokenizer_metadata(writer, ckpt.tokenizer, gguf)
 
         def as_array(tensor):
@@ -170,10 +135,18 @@ def _write_gguf(ckpt, target: Path) -> None:
         def add(name: str, array) -> None:
             assert writer is not None
             array = np.ascontiguousarray(array, dtype=np.float32)
-            if quantize and array.ndim == 2 and array.shape[-1] % 32 == 0:
-                writer.add_tensor(name, quants.quantize(array, q8), raw_dtype=q8)
+            if name.startswith("blk.") and array.ndim == 2:
+                tq = gguf.GGMLQuantizationType.TQ1_0
+                packed = quants.quantize(array, tq)
+                if not np.array_equal(quants.dequantize(packed, tq), array):
+                    raise ExportError(
+                        f"{name} cannot be represented losslessly as TQ1_0"
+                    )
+                writer.add_tensor(name, packed, raw_dtype=tq)
             else:
-                writer.add_tensor(name, array)
+                writer.add_tensor(
+                    name, array.astype(np.float16) if array.ndim == 2 else array
+                )
 
         def add_bias(name: str, module, size: int) -> None:
             if module.bias is not None:
@@ -280,47 +253,3 @@ def _add_tokenizer_metadata(writer, tokenizer, gguf) -> None:
     writer.add_eos_token_id(int(tokenizer.special(END)))
     writer.add_add_bos_token(False)
     writer.add_add_eos_token(False)
-
-
-def _write_onnx(ckpt, target: Path) -> None:
-    """Write a logits-only ONNX graph with dynamic batch and sequence axes."""
-    onnx = _require("onnx", ONNX_HINT)
-    import torch
-
-    class Logits(torch.nn.Module):
-        def __init__(self, model) -> None:
-            super().__init__()
-            self.model = model
-
-        def forward(self, input_ids):
-            return self.model(input_ids)[0]
-
-    model = ckpt.model
-    model.eval()
-    wrapper = Logits(model).eval()
-    seq_len = min(4, ckpt.model_config.block_size)
-    dummy = torch.zeros((1, seq_len), dtype=torch.long)
-    tmp = _temp_path(target)
-    try:
-        tmp.unlink(missing_ok=True)
-        torch.onnx.export(
-            wrapper,
-            (dummy,),
-            str(tmp),
-            dynamo=False,
-            opset_version=17,
-            input_names=["input_ids"],
-            output_names=["logits"],
-            dynamic_axes={
-                "input_ids": {0: "batch", 1: "sequence"},
-                "logits": {0: "batch", 1: "sequence"},
-            },
-        )
-        onnx.checker.check_model(onnx.load(str(tmp)))
-        os.replace(tmp, target)
-    except ExportError:
-        raise
-    except Exception as exc:
-        raise ExportError(f"ONNX export failed: {exc}") from exc
-    finally:
-        tmp.unlink(missing_ok=True)

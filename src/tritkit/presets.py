@@ -13,10 +13,10 @@ PRESETS = MappingProxyType(
             d_model=d, n_layers=depth, n_heads=h, block_size=c, vocab_size=v
         )
         for name, d, depth, h, c, v in [
-            ("nano", 128, 4, 4, 256, 4096),
+            ("nano", 256, 2, 4, 256, 4096),
             ("micro", 256, 4, 4, 512, 8192),
             ("tiny", 256, 8, 8, 512, 16384),
-            ("small", 384, 10, 6, 1024, 16384),
+            ("small", 512, 5, 8, 1024, 16384),
             ("medium", 512, 16, 8, 1024, 16384),
             ("large", 768, 16, 12, 2048, 32768),
             ("xl", 1024, 24, 16, 2048, 32768),

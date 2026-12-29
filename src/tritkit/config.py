@@ -13,8 +13,8 @@ from pathlib import Path
 
 from .errors import ConfigError
 
-SUPPORTED_EXPORTS = ("gguf", "onnx", "ternary")
-DEFAULT_TERNARY_GROUP = 128
+SUPPORTED_EXPORTS = ("ternary",)
+DEFAULT_TERNARY_GROUP = 256
 
 
 def normalise_exports(values) -> tuple[str, ...]:
@@ -40,9 +40,9 @@ class ModelConfig:
     model is built from that actual tokenizer size.
     """
 
-    d_model: int = 128
+    d_model: int = 256
     n_heads: int = 4
-    n_layers: int = 4
+    n_layers: int = 2
     block_size: int = 256
     dropout: float = 0.1
     vocab_size: int = 4096
@@ -100,7 +100,7 @@ class TrainConfig:
     # Draw an animated progress line on stderr when it is a terminal.
     progress: bool = True
     # Values sharing one ternary scale. Must divide the quantised columns and
-    # be a power of two for the Walsh-Hadamard rotation.
+    # be 256 for standard TQ1_0 export.
     ternary_group: int = DEFAULT_TERNARY_GROUP
 
     def __post_init__(self) -> None:
@@ -149,7 +149,7 @@ class Config:
 
     `output` is the directory holding the checkpoint, exports and the
     intermediate token files. `export` lists formats written after training
-    and defaults to TritKit ternary GGUF; ONNX is available with the optional export extra.
+    and defaults to standard ternary GGUF.
     """
 
     model: ModelConfig = field(default_factory=ModelConfig)

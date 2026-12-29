@@ -28,9 +28,9 @@ jobs:
       - name: Check tag matches package version
         run: |
           test "v$(uv version --short)" = "$GITHUB_REF_NAME"
-          test "v$(uv run --locked --extra export python -c 'import tritkit; print(tritkit.__version__)')" = "$GITHUB_REF_NAME"
+          test "v$(uv run --locked python -c 'import tritkit; print(tritkit.__version__)')" = "$GITHUB_REF_NAME"
       - name: Run tests
-        run: uv run --locked --extra export python -m pytest -q
+        run: uv run --locked python -m pytest -q
       - run: uv build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

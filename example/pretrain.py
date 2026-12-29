@@ -1,11 +1,10 @@
-"""CPU smoke run using the Thai corpus from the Bonsai notebook."""
+"""Train a small ternary model from a streamed Thai corpus."""
 
-from tritkit import DatasetConfig, pretrain
+from tritkit import pretrain
 
 if __name__ == "__main__":
-    result = pretrain(
-        DatasetConfig("aisingapore/WangchanLION-Curated", thai=True),
-        tokens=100_000,
-        output="runs/thai",
+    run = pretrain(
+        "aisingapore/WangchanLION-Curated",
+        tokens=1_000_000,
     )
-    print(result.checkpoint)
+    print(run.gguf_path)
