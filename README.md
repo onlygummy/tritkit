@@ -155,3 +155,22 @@ uv sync --locked --extra export
 uv run --extra export pytest -q
 uv run ruff check .
 ```
+
+## CI and releases
+
+Pull requests and pushes to main run pytest with the ONNX extra and build
+the package on Ubuntu and Windows with Python 3.12 and 3.14. CI also runs
+Ruff linting, formatting checks and ty on src. Dependabot checks uv and
+GitHub Actions weekly.
+
+Before the first release, configure a PyPI Trusted Publisher for project
+`tritkit`, owner `onlygummy`, repository `tritkit`, workflow `publish.yml`
+and GitHub environment `pypi`. Restrict that environment to release tags
+and configure reviewers in GitHub as needed. No PyPI API token is required.
+
+Update the package version in pyproject.toml and src/tritkit/__init__.py,
+refresh uv.lock and merge after CI passes. Push a matching tag such as
+`v0.0.1` or `v0.0.2rc1` from the reviewed commit. The workflow checks the
+version, runs tests, builds the wheel and source distribution, publishes
+both to PyPI via OIDC and attaches them to a GitHub Release. Alpha, beta
+and release candidate tags create GitHub prereleases.

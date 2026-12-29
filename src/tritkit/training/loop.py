@@ -120,6 +120,7 @@ def fit(
         best = artifacts.Best()
         resumed = None
     else:
+        assert resumed is not None
         step = resumed.step
         best = artifacts.best_so_far(best_path, checkpoint_path, ckpt)
 

@@ -19,7 +19,7 @@ def test_public_api_import_does_not_load_torch():
         cwd=Path(__file__).resolve().parents[1],
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False 0.0.1"
+    assert result.stdout.strip() == f"False {tritkit.__version__}"
 
 
 def test_only_pretraining():

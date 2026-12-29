@@ -87,8 +87,9 @@ def _ternary(blocks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return trits, scale
 
 
-def fake_quantize(weight: torch.Tensor,
-                  group: int = DEFAULT_TERNARY_GROUP) -> torch.Tensor:
+def fake_quantize(
+    weight: torch.Tensor, group: int = DEFAULT_TERNARY_GROUP
+) -> torch.Tensor:
     """Forward sees ternary weights, backward passes straight through."""
     rows, cols = weight.shape
     if cols % group:
@@ -115,15 +116,20 @@ class QuantLinear(torch.nn.Linear):
 
     _ternary: tuple[int, torch.Tensor] | None = None
 
-    def __init__(self, in_features: int, out_features: int, bias: bool = True,
-                 group: int = DEFAULT_TERNARY_GROUP) -> None:
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = True,
+        group: int = DEFAULT_TERNARY_GROUP,
+    ) -> None:
         super().__init__(in_features, out_features, bias=bias)
         self.group = group
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
         if not QAT:
-            return F.linear(x, self.weight, self.bias)
-        return F.linear(x, self._quantized(), self.bias)
+            return F.linear(input, self.weight, self.bias)
+        return F.linear(input, self._quantized(), self.bias)
 
     def _quantized(self) -> torch.Tensor:
         """Ternary weight for the current parameter version, straight-through.
@@ -156,7 +162,7 @@ def pack_trits(trits: torch.Tensor) -> np.ndarray:
     groups = digits.reshape(-1, TRITS_PER_BYTE)
     packed = np.zeros(groups.shape[0], np.uint32)
     for slot in range(TRITS_PER_BYTE):
-        packed += groups[:, slot] * (3 ** slot)
+        packed += groups[:, slot] * (3**slot)
     return packed.astype(np.uint8)
 
 
@@ -165,13 +171,12 @@ def unpack_trits(packed: np.ndarray, count: int) -> torch.Tensor:
     values = packed.astype(np.uint32)
     digits = np.zeros((values.size, TRITS_PER_BYTE), np.uint32)
     for slot in range(TRITS_PER_BYTE):
-        digits[:, slot] = (values // (3 ** slot)) % 3
+        digits[:, slot] = (values // (3**slot)) % 3
     flat = digits.reshape(-1)[:count]
     return torch.from_numpy(flat.astype(np.int64) - 1).to(torch.int8)
 
 
-def quantize_tensor(weight: torch.Tensor,
-                    group: int = DEFAULT_TERNARY_GROUP):
+def quantize_tensor(weight: torch.Tensor, group: int = DEFAULT_TERNARY_GROUP):
     """Return (packed bytes, fp16 scales, original shape) for a 2-D weight."""
     if weight.ndim != 2:
         raise ValueError("only 2-D weights are quantized")
@@ -191,8 +196,9 @@ def quantize_tensor(weight: torch.Tensor,
     )
 
 
-def dequantize_tensor(packed, scales, shape,
-                      group: int = DEFAULT_TERNARY_GROUP) -> torch.Tensor:
+def dequantize_tensor(
+    packed, scales, shape, group: int = DEFAULT_TERNARY_GROUP
+) -> torch.Tensor:
     rows, cols = shape
     trits = unpack_trits(packed, rows * cols).to(torch.float32)
     blocks = trits.reshape(rows, cols // group, group)
@@ -224,8 +230,9 @@ class QuantizedModel:
         return self.packed_bytes * 8 / max(1, self.weight_count)
 
 
-def quantize_model(model: torch.nn.Module,
-                   group: int = DEFAULT_TERNARY_GROUP) -> QuantizedModel:
+def quantize_model(
+    model: torch.nn.Module, group: int = DEFAULT_TERNARY_GROUP
+) -> QuantizedModel:
     """Quantize every QuantLinear weight wide enough for one group."""
     result = QuantizedModel()
     for module_name, module in model.named_modules():

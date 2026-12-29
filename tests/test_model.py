@@ -7,8 +7,12 @@ from tritkit.model import GPT
 
 def tiny_cfg(**overrides) -> ModelConfig:
     base = dict(
-        vocab_size=32, d_model=64, n_heads=4, n_layers=2,
-        block_size=16, dropout=0.0,
+        vocab_size=32,
+        d_model=64,
+        n_heads=4,
+        n_layers=2,
+        block_size=16,
+        dropout=0.0,
     )
     base.update(overrides)
     return ModelConfig(**base)

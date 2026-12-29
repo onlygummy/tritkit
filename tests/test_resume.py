@@ -20,7 +20,10 @@ def _stepped(model: nn.Linear):
 
 def _save(path, model, optimizer, *, step=250, fingerprint="fp"):
     resume.save(
-        path, model, optimizer, step=step,
+        path,
+        model,
+        optimizer,
+        step=step,
         train_rng=np.random.default_rng(5),
         eval_rng=np.random.default_rng(6),
         fingerprint=fingerprint,
@@ -35,8 +38,9 @@ def test_step_and_optimizer_moments_come_back(tmp_path):
 
     fresh = _model()
     restored = torch.optim.AdamW(fresh.parameters(), lr=1e-2)
-    loaded = resume.load(path, fresh, restored,
-                         expect_step=250, expect_fingerprint="fp")
+    loaded = resume.load(
+        path, fresh, restored, expect_step=250, expect_fingerprint="fp"
+    )
 
     assert loaded is not None and loaded.step == 250
     before = optimizer.state[list(model.parameters())[0]]["exp_avg"]
@@ -92,8 +96,15 @@ def test_the_data_stream_continues_where_it_stopped(tmp_path):
     train_rng = np.random.default_rng(5)
     train_rng.random(3)
     path = tmp_path / "resume.safetensors"
-    resume.save(path, model, optimizer, step=1, train_rng=train_rng,
-                eval_rng=np.random.default_rng(6), fingerprint="fp")
+    resume.save(
+        path,
+        model,
+        optimizer,
+        step=1,
+        train_rng=train_rng,
+        eval_rng=np.random.default_rng(6),
+        fingerprint="fp",
+    )
     expected = train_rng.random()
 
     loaded = resume.load(path, model, optimizer)

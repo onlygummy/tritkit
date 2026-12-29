@@ -149,8 +149,7 @@ def load(
             if expect_step is not None and step != expect_step:
                 return None
             fingerprint = str(metadata.get(schema.FINGERPRINT, ""))
-            if expect_fingerprint is not None \
-                    and fingerprint != expect_fingerprint:
+            if expect_fingerprint is not None and fingerprint != expect_fingerprint:
                 return None
 
             train_rng = json.loads(metadata[schema.RNG_TRAIN])
@@ -164,10 +163,13 @@ def load(
                 for slot in SLOTS:
                     key = f"{slot}.{name}"
                     if key in keys:
-                        saved.append((
-                            parameter, slot,
-                            handle.get_tensor(key).clone().to(parameter.device),
-                        ))
+                        saved.append(
+                            (
+                                parameter,
+                                slot,
+                                handle.get_tensor(key).clone().to(parameter.device),
+                            )
+                        )
 
             # Past this point nothing can fail quietly: every field parsed.
             torch.set_rng_state(torch_state)
@@ -184,8 +186,9 @@ def load(
         return None
 
 
-def restore_streams(state: State, train_rng: np.random.Generator,
-                    eval_rng: np.random.Generator) -> None:
+def restore_streams(
+    state: State, train_rng: np.random.Generator, eval_rng: np.random.Generator
+) -> None:
     """Put both generators back where the saved run left them."""
     train_rng.bit_generator.state = state.train_rng
     eval_rng.bit_generator.state = state.eval_rng

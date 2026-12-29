@@ -25,7 +25,9 @@ CHECKPOINT = ROOT / "runs" / "thai" / "checkpoint.safetensors"
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "prompt", nargs="?", default=None,
+        "prompt",
+        nargs="?",
+        default=None,
         help="single prompt; omit to ask questions at a prompt",
     )
     parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
@@ -48,9 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         if args.prompt is not None:
-            answer = tritkit.generate(
-                args.checkpoint, args.prompt, **options
-            )
+            answer = tritkit.generate(args.checkpoint, args.prompt, **options)
             print(f"Q: {args.prompt}")
             print(f"A: {answer}")
             return 0

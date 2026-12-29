@@ -18,8 +18,9 @@ def seed_everything(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-def lr_at(step: int, base_lr: float, warmup: int, max_steps: int,
-          min_ratio: float) -> float:
+def lr_at(
+    step: int, base_lr: float, warmup: int, max_steps: int, min_ratio: float
+) -> float:
     """Linear warmup, then cosine decay down to `min_ratio * base_lr`.
 
     Warmup matters because AdamW's second-moment estimate is unreliable for

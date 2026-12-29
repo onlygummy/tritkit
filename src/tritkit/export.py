@@ -168,6 +168,7 @@ def _write_gguf(ckpt, target: Path) -> None:
             )
 
         def add(name: str, array) -> None:
+            assert writer is not None
             array = np.ascontiguousarray(array, dtype=np.float32)
             if quantize and array.ndim == 2 and array.shape[-1] % 32 == 0:
                 writer.add_tensor(name, quants.quantize(array, q8), raw_dtype=q8)
