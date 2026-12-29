@@ -12,12 +12,15 @@ Use Python 3.12 or newer. From a checkout, run `uv sync --locked` and
 ```python
 from tritkit import pretrain
 
-run = pretrain("aisingapore/WangchanLION-Curated")
+run = pretrain(
+    "aisingapore/WangchanLION-Curated",
+    tokens=1_000_000,
+)
 print(run.gguf_path)
 ```
 
 This streams [WangchanLION-Curated](https://huggingface.co/datasets/aisingapore/WangchanLION-Curated)
-from Hugging Face with a 100,000-token smoke budget and the nano model.
+from Hugging Face with a 1,000,000-token training budget and the nano model.
 Review the dataset terms. Each call creates a fresh directory under `runs/`
 unless you specify `output=`.
 
@@ -90,6 +93,19 @@ run = pretrain(
     output="runs/my-experiment",
 )
 ```
+
+### Tokens and epochs
+
+`tokens` sets how many tokens the optimizer processes, including repeats.
+TritKit samples random windows from the prepared training corpus. The
+approximate epoch count in the log divides processed tokens by corpus tokens.
+An epoch with guaranteed coverage would require visiting every training
+window once per pass.
+
+With the default effective batch of 32 and context of 256, one update
+processes 8,192 tokens. A budget of 1,000,000 rounds up to 123 updates.
+For comparisons using a fixed corpus, set `DatasetConfig.corpus_tokens`
+and pin the Hub revision before varying the training budget.
 
 The token budget replaces `TrainConfig.max_steps`. Each update processes
 `effective_batch * block_size` tokens. The budget rounds up to a full update
