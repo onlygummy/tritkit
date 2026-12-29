@@ -51,17 +51,6 @@ def test_budget():
             tritkit.estimate(**args)
 
 
-def test_cli_estimate(capsys):
-    import json
-
-    from tritkit.cli import main
-
-    assert main(["estimate", "--parameters", "10M"]) == 0
-    assert json.loads(capsys.readouterr().out)["parameters"] == 9715968
-    with pytest.raises(SystemExit):
-        main(["estimate", "--model", "tiny", "--parameters", "10M"])
-
-
 def test_auto_microbatch():
     from tritkit.pretrain import training_plan
 

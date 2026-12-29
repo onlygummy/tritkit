@@ -1,26 +1,25 @@
 # tritkit 0.0.2
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/standard-ternary-gguf/colab/pretraining.ipynb)
 Pretrain small ternary causal language models from scratch and generate text.
-The CLI has three commands, `estimate`, `pretrain` and `generate`. Pretraining always uses
-next-token prediction on raw documents, even when other columns are present.
+Pretraining uses next-token prediction on raw documents.
 
 ## Quickstart
 
-Use Python 3.12+ and uv from the repository root.
+Use Python 3.12 or newer. From a checkout, run `uv sync --locked` and
+`uv run python example/pretrain.py`, or install the checkout with `pip install .`.
 
-```sh
-uv sync --locked
-uv run python example/pretrain.py
-uv run tritkit generate runs/thai/checkpoint.safetensors "ประเทศไทยมี"
+```python
+from tritkit import pretrain
+
+run = pretrain("aisingapore/WangchanLION-Curated")
+print(run.gguf_path)
 ```
 
-The example streams [WangchanLION-Curated](https://huggingface.co/datasets/aisingapore/WangchanLION-Curated)
-from Hugging Face. Check the dataset terms and make sure your machine has Hub
-access. The example uses a 100,000-token smoke budget. Longer training is
-needed for meaningful completions. It applies the notebook's Thai length and
-character filters (80–100,000 characters, at least 10% Thai) and can flatten
-instruction/input/output rows into plain text.
+This streams [WangchanLION-Curated](https://huggingface.co/datasets/aisingapore/WangchanLION-Curated)
+from Hugging Face with a 100,000-token smoke budget and the nano model.
+Review the dataset terms. Each call creates a fresh directory under `runs/`
+unless you specify `output=`.
 
 ## Plan a model
 
@@ -66,30 +65,30 @@ FP32 otherwise. Large presets can exceed available memory.
 
 ## Use your own corpus
 
-```sh
-uv run tritkit estimate --parameters 10M
-uv run tritkit pretrain --dataset ./data --parameters 10M --tokens 1M --output runs/local
-uv run tritkit generate runs/local/checkpoint.safetensors "Once upon a time"
-uv run tritkit pretrain --dataset aisingapore/WangchanLION-Curated --tokens 200M --output runs/hub
+```python
+from tritkit import pretrain
+
+run = pretrain("./documents.txt")  # One file
+run = pretrain("./data")  # All supported files directly in this directory
 ```
 
-Pass a Hub ID, a TXT, JSONL or Parquet file, or a directory containing those files.
-Use one document per line in TXT files. For structured files use one document per row with a `text` or `content` string, or specify
-`--text-field body`. Enable Thai filtering with `--thai`. Use
-a new output directory to start over. Omit the generation prompt to enter an interactive loop.
+TritKit accepts TXT, JSONL and Parquet files. Use one document per line in TXT,
+or one document per row in JSONL and Parquet. Structured files can use a
+`text` or `content` column. Subdirectories are skipped.
+
+### Dataset options
+
+Use `DatasetConfig` to select a column, pin a Hub revision or enable Thai
+filtering. Keep the same explicit output and training settings to resume
+an interrupted run.
 
 ```python
-from tritkit import DatasetConfig, ModelConfig, TrainConfig, pretrain, generate
+from tritkit import DatasetConfig, pretrain
 
-result = pretrain(
-    dataset=DatasetConfig("aisingapore/WangchanLION-Curated", thai=True),
-    tokens=100_000,
-    model=ModelConfig(block_size=256, vocab_size=4096),
-    train=TrainConfig(seed=42, effective_batch=32, batch_size=8),
-    output="runs/thai",
+run = pretrain(
+    DatasetConfig("org/my-dataset", split="train", text_field="body"),
+    output="runs/my-experiment",
 )
-print(result.checkpoint, result.val_loss, result.cache_dir)
-print(generate(result.checkpoint, "ประเทศไทยมี"))
 ```
 
 The token budget replaces `TrainConfig.max_steps`. Each update processes
@@ -97,7 +96,7 @@ The token budget replaces `TrainConfig.max_steps`. Each update processes
 and warmup is capped at 2% of updates. Each evaluation is capped at roughly 10% of the training budget with at least one microbatch. Training samples random windows and
 can reuse a smaller corpus. The default configuration uses the existing
 2-layer GPT with direct ternary QAT. A matching interrupted run resumes
-automatically. Use separate output directories for different experiments.
+automatically. Pass a specific output directory if you intend to resume the same experiment.
 
 ## Data and cache
 
@@ -128,18 +127,20 @@ automatically. Use separate output directories for different experiments.
 Pretraining exports `checkpoint.ternary.gguf` with the GPT-NeoX architecture and
 GGML TQ1_0 projection tensors. Embeddings use F16 and normalization and bias
 tensors use F32. Export requires a model width divisible by 256 and a ternary
-group of 256. Pass `export=()` or `--export none` for checkpoints only.
+group of 256. Pass `export=()` for checkpoints only.
 
 For raw continuation with llama.cpp:
 
 ```sh
-llama-completion -m runs/thai/checkpoint.ternary.gguf -no-cnv -p "ประเทศไทยมี" -n 24
+llama-completion -m /path/to/checkpoint.ternary.gguf -no-cnv -p "ประเทศไทยมี" -n 24
 ```
 
 For generation with TritKit, pass the safetensors checkpoint:
 
-```sh
-uv run tritkit generate runs/thai/checkpoint.safetensors "ประเทศไทยมี"
+```python
+from tritkit import generate
+
+print(generate(run.checkpoint, "ประเทศไทยมี"))
 ```
 
 Start a new output directory when migrating from release 0.0.2. The new

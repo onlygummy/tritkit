@@ -177,17 +177,22 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch):
         return original(model, data, model_cfg, cfg, *args)
 
     monkeypatch.setattr(engine, "evaluate", observe)
-    path = tmp_path / "local.txt"
-    path.write_text("\n".join(row["text"] for row in rows()))
+    monkeypatch.chdir(tmp_path)
+    data = tmp_path / "documents"
+    data.mkdir()
+    corpus = rows()
+    (data / "first.txt").write_text("\n".join(row["text"] for row in corpus[:600]))
+    (data / "second.jsonl").write_text("\n".join(map(json.dumps, corpus[600:])))
     result = pretrain(
-        path,
+        "./documents",
         model=ModelConfig(
             d_model=256, n_heads=2, n_layers=1, block_size=8, vocab_size=300
         ),
         train=TrainConfig(batch_size=2, effective_batch=2, ternary_group=256),
         tokens=1,
-        output=tmp_path / "out",
-        cache_dir=tmp_path / "cache",
     )
     assert calls == [1, 1, 1]
-    assert result.exports["ternary"].is_file()
+    assert result.train_records + result.val_records > 600
+    assert result.output.parent == tmp_path / "runs"
+    assert result.gguf_path == result.output / "checkpoint.ternary.gguf"
+    assert result.gguf_path.is_file()

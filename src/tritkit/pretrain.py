@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copyfile
+from tempfile import mkdtemp
 
 from .config import Config, ModelConfig, TrainConfig
 from .data.corpus import DatasetConfig, digest, prepare, shard_paths
@@ -33,6 +34,11 @@ class RunResult:
     test_tokens: int = 0
     cache_dir: Path | None = None
 
+    @property
+    def gguf_path(self) -> Path | None:
+        """The exported ternary GGUF, if export was enabled."""
+        return self.exports.get("ternary")
+
 
 def pretrain(
     dataset: str | Path | DatasetConfig,
@@ -41,11 +47,11 @@ def pretrain(
     parameters: int | str | None = None,
     model: str | ModelConfig | None = None,
     train: TrainConfig | None = None,
-    output: str | Path = "runs",
+    output: str | Path | None = None,
     cache_dir: str | Path = ".cache/tritkit",
     export: tuple[str, ...] = ("ternary",),
 ) -> RunResult:
-    """Round the requested token budget up to a whole optimizer update."""
+    """Pretrain on a local corpus or Hub ID and export a ternary GGUF."""
 
     model, train = training_plan(model, parameters, train)
     if type(tokens) is not int or tokens < 1:
@@ -63,7 +69,12 @@ def pretrain(
             max(1, steps * train.effective_batch // (10 * train.batch_size)),
         ),
     )
-    cfg = Config(model=model, train=train, output=Path(output), export=export)
+    cfg = Config(
+        model=model,
+        train=train,
+        output=Path(output) if output is not None else Path("runs"),
+        export=export,
+    )
     if cfg.export and (model.d_model % 256 or train.ternary_group != 256):
         raise ConfigError(
             "TQ1_0 export needs a width divisible by 256 and ternary_group=256"
@@ -90,6 +101,10 @@ def pretrain(
     except (OSError, ValueError) as exc:
         raise DataError(f"Cannot prepare {source.source}: {exc}") from exc
     cfg.output.mkdir(parents=True, exist_ok=True)
+    if output is None:
+        cfg = replace(
+            cfg, output=Path(mkdtemp(prefix="run-", dir=cfg.output)).resolve()
+        )
 
     counts, records = info["tokens"], info["records"]
     checkpoint = cfg.output / "checkpoint.safetensors"
