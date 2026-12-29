@@ -1,5 +1,6 @@
 """Pretraining scheduled from the prepared train corpus."""
 
+import json
 import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,6 +14,7 @@ from .errors import ConfigError, DataError
 from .presets import estimate
 from .training import resources
 from .training.identity import fingerprint
+from .training.quality import quality_report, schedule
 
 DEFAULT_CORPUS_TOKENS = 1_000_000
 
@@ -40,6 +42,9 @@ class RunResult:
     best_step: int = 0
     best_val_loss: float = float("nan")
     final_val_loss: float = float("nan")
+    stop_reason: str = "budget_completed"
+    quality_report_path: Path | None = None
+    planned_steps: int = 0
 
     @property
     def completed_step(self) -> int:
@@ -126,6 +131,7 @@ def pretrain(
             ),
         ),
     )
+    cfg = replace(cfg, train=schedule(cfg.train, counts["val"], model.block_size))
     _warn_small_holdout(counts, model.block_size, cfg.train, training_tokens)
     cfg.output.mkdir(parents=True, exist_ok=True)
     if output is None:
@@ -198,6 +204,31 @@ def pretrain(
         f"across {outcome.step:,} updates"
     )
     assert outcome.test_loss is not None
+    report_path = output_dir / "quality_report.json"
+    report = quality_report(
+        corpus=info,
+        params=outcome.params,
+        planned_steps=steps,
+        completed_steps=outcome.step,
+        processed_tokens=processed_tokens,
+        max_processed_tokens=steps * update,
+        best_step=outcome.best_step,
+        selection_val=outcome.best_val_loss,
+        exported_val=outcome.val_loss,
+        final_val=outcome.final_val_loss,
+        test_loss=outcome.test_loss,
+        controller=outcome.quality,
+        stop_reason=outcome.stop_reason,
+    )
+    temporary_report = report_path.with_suffix(".json.tmp")
+    try:
+        temporary_report.write_text(
+            json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        temporary_report.replace(report_path)
+    finally:
+        temporary_report.unlink(missing_ok=True)
+    print(f"quality report {report_path.name} | {outcome.stop_reason}")
     return RunResult(
         mode=chosen,
         output=output_dir,
@@ -218,6 +249,9 @@ def pretrain(
         best_step=outcome.best_step,
         best_val_loss=outcome.best_val_loss,
         final_val_loss=outcome.final_val_loss,
+        stop_reason=outcome.stop_reason,
+        quality_report_path=report_path,
+        planned_steps=steps,
     )
 
 

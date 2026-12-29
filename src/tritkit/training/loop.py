@@ -7,6 +7,7 @@ strings in `reporting`. This module owns the order of those operations.
 
 from __future__ import annotations
 
+import math
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -27,6 +28,7 @@ from .metadata import STEP, VAL_LOSS
 from .metrics import Metrics
 from .optimize import fp16_fallback, make_optimizer
 from .progress import Progress
+from .quality import QualityController
 from .resources import Plan
 
 
@@ -42,6 +44,8 @@ class Outcome:
     best_step: int = 0
     best_val_loss: float = float("nan")
     final_val_loss: float = float("nan")
+    stop_reason: str = "budget_completed"
+    quality: dict | None = None
 
     @property
     def completed_step(self) -> int:
@@ -152,6 +156,17 @@ def fit(
         else rng
     )
 
+    quality = QualityController(
+        cfg,
+        len(val_data),
+        model_cfg.block_size,
+        saved=resumed.quality_state if resumed is not None else None,
+    )
+    if resumed is not None and quality.active and resumed.quality_state is None:
+        raise CheckpointError("Cannot resume adaptive training without quality state")
+    if quality.state.last_step > step:
+        raise CheckpointError("Adaptive quality state is ahead of completed updates")
+
     step_tokens = reporting.tokens_per_step(plan, model_cfg)
     journal = Metrics(
         checkpoint_path.parent / "metrics.jsonl",
@@ -172,6 +187,9 @@ def fit(
     )
     for line in lines:
         print(line)
+    print(
+        f"quality policy {quality.reason} | {quality.windows:,} fixed validation windows"
+    )
 
     last_val = ckpt.val_loss if ckpt is not None else float("nan")
     last_val_step: int | None = step if last_val == last_val else None
@@ -210,6 +228,7 @@ def fit(
             fingerprint,
             mode=mode,
             progress=progress,
+            quality_state=quality.snapshot(),
         )
         journal.record(
             "checkpoint",
@@ -219,27 +238,84 @@ def fit(
             checkpoint_step=step,
         )
 
+    def apply_quality_decision(step: int, loss: float, lr: float | None) -> str | None:
+        action = quality.observe(step, loss)
+        if action is not None:
+            reporting.emit(
+                progress,
+                f"quality {action}: step {step}, validation loss {loss:.4f}, "
+                f"LR multiplier {quality.multiplier:.3f}",
+            )
+            journal.record(f"quality_{action}", step, plan=plan, val_loss=loss, lr=lr)
+        return action
+
+    def validate(model, step: int, train_loss: float, lr: float | None) -> str | None:
+        nonlocal last_val, last_val_step
+        val_loss = engine.evaluate(
+            model, val_data, model_cfg, cfg, plan, device, eval_rng
+        )
+        last_val = val_loss
+        last_val_step = step
+        journal.record(
+            "validation",
+            step,
+            plan=plan,
+            train_loss=train_loss,
+            val_loss=val_loss,
+            lr=lr,
+        )
+        is_best = best.offer(step, val_loss)
+        reporting.log_eval(
+            step,
+            train_loss,
+            val_loss,
+            cfg.max_steps,
+            progress if step else None,
+            best=is_best,
+        )
+        action = apply_quality_decision(step, val_loss, lr)
+        if is_best:
+            artifacts.save(
+                model,
+                model_cfg,
+                tokenizer,
+                cfg,
+                step,
+                val_loss,
+                best_path,
+                fingerprint,
+                mode=mode,
+                progress=progress if step else None,
+            )
+        return action
+
     try:
         if resumed is None:
-            val_loss = engine.evaluate(
-                model, val_data, model_cfg, cfg, plan, device, eval_rng
-            )
-            last_val = val_loss
-            last_val_step = 0
-            reporting.log_eval(0, float("nan"), val_loss, cfg.max_steps)
-            journal.record("validation", 0, plan=plan, val_loss=val_loss)
+            validate(model, 0, float("nan"), None)
+        elif step and step % cfg.eval_interval == 0:
+            # A process can be interrupted between the update and its eval.
+            # Finish the pending validation before using its next LR.
+            if not math.isfinite(last_val):
+                validate(model, step, float("nan"), None)
+            else:
+                apply_quality_decision(step, last_val, None)
         with progress:
             for current_step in range(step + 1, cfg.max_steps + 1):
+                if quality.stopped:
+                    break
                 plan, peak_gb = engine.maybe_throttle(
                     plan, current_step, peak_gb, cfg, progress
                 )
 
-                lr = lr_at(
-                    current_step,
-                    cfg.lr,
-                    cfg.warmup_steps,
-                    cfg.max_steps,
-                    cfg.min_lr_ratio,
+                lr = (
+                    lr_at(
+                        current_step,
+                        cfg.lr,
+                        cfg.warmup_steps,
+                        cfg.max_steps,
+                        cfg.min_lr_ratio,
+                    )
+                    * quality.multiplier
                 )
                 for group in optimizer.param_groups:
                     group["lr"] = lr
@@ -256,8 +332,6 @@ def fit(
                     train_sampler,
                     progress=progress,
                 )
-                # The loop index denotes the attempted update, not a commit.
-                # A failed or interrupted update is never serialized.
                 completed_step = current_step
                 updating = False
                 last_train_loss = train_loss
@@ -269,96 +343,16 @@ def fit(
                 if current_step == 1:
                     engine.report_memory(progress)
 
+                action = None
                 if current_step % cfg.eval_interval == 0:
-                    val_loss = engine.evaluate(
-                        model,
-                        val_data,
-                        model_cfg,
-                        cfg,
-                        plan,
-                        device,
-                        eval_rng,
-                    )
-                    last_val = val_loss
-                    last_val_step = completed_step
-                    journal.record(
-                        "validation",
-                        completed_step,
-                        plan=plan,
-                        train_loss=train_loss,
-                        val_loss=val_loss,
-                        lr=lr,
-                    )
-                    is_best = best.offer(current_step, val_loss)
-                    reporting.log_eval(
-                        current_step,
-                        train_loss,
-                        val_loss,
-                        cfg.max_steps,
-                        progress,
-                        best=is_best,
-                    )
-                    if is_best:
-                        artifacts.save(
-                            model,
-                            model_cfg,
-                            tokenizer,
-                            cfg,
-                            current_step,
-                            val_loss,
-                            best_path,
-                            fingerprint,
-                            mode=mode,
-                            progress=progress,
-                        )
-                if (
-                    current_step % cfg.checkpoint_interval == 0
-                    and current_step != cfg.max_steps
+                    action = validate(model, completed_step, train_loss, lr)
+                if current_step != cfg.max_steps and (
+                    current_step % cfg.checkpoint_interval == 0 or action is not None
                 ):
                     save_pair(model, optimizer, completed_step, last_val, progress)
 
-            if cfg.max_steps % cfg.eval_interval or step == cfg.max_steps:
-                val_loss = engine.evaluate(
-                    model,
-                    val_data,
-                    model_cfg,
-                    cfg,
-                    plan,
-                    device,
-                    eval_rng,
-                )
-                last_val = val_loss
-                last_val_step = completed_step
-                journal.record(
-                    "validation",
-                    completed_step,
-                    plan=plan,
-                    train_loss=last_train_loss,
-                    val_loss=val_loss,
-                    lr=last_lr,
-                )
-                is_best = best.offer(cfg.max_steps, val_loss)
-                reporting.log_eval(
-                    cfg.max_steps,
-                    last_train_loss,
-                    val_loss,
-                    cfg.max_steps,
-                    progress,
-                    best=is_best,
-                )
-                if is_best:
-                    artifacts.save(
-                        model,
-                        model_cfg,
-                        tokenizer,
-                        cfg,
-                        cfg.max_steps,
-                        val_loss,
-                        best_path,
-                        fingerprint,
-                        mode=mode,
-                        progress=progress,
-                    )
+            if completed_step != last_val_step or not math.isfinite(last_val):
+                validate(model, completed_step, last_train_loss, last_lr)
     except KeyboardInterrupt:
         if updating or completed_step == 0:
             print(
@@ -387,6 +381,9 @@ def fit(
             "tritkit.pretrain() again to resume."
         ) from None
 
+    stop_reason = "validation_plateau" if quality.stopped else "budget_completed"
+    if quality.stopped:
+        print(f"quality early stop: {completed_step}/{cfg.max_steps} completed updates")
     elapsed = time.perf_counter() - started
     final_step = completed_step
     final_val = _fallback_val(last_val, resumed, checkpoint_path)
@@ -461,6 +458,8 @@ def fit(
         best_step=selected_step,
         best_val_loss=selected_val,
         final_val_loss=final_val,
+        stop_reason=stop_reason,
+        quality=quality.report(),
     )
 
 

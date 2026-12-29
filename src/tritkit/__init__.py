@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .config import Config, ModelConfig, TrainConfig
+from .config import Config, ModelConfig, QualityConfig, TrainConfig
 from .data.corpus import DatasetConfig
 from .errors import (
     CheckpointError,
@@ -26,6 +26,7 @@ __all__ = [
     "ExportError",
     "Generator",
     "ModelConfig",
+    "QualityConfig",
     "OutOfMemoryError",
     "RunResult",
     "PRESETS",

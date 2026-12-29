@@ -303,6 +303,12 @@ def test_llama_cpp_loads_and_generates_from_exported_gguf(tmp_path, bpe_tokenize
     target = export_mod.write_exports(
         ["ternary"], checkpoint_path=checkpoint_path, output_dir=tmp_path
     )["ternary"]
+    # An untrained random model may generate only control or incomplete UTF-8
+    # bytes; visible text is not a model-quality assertion. Bias one printable
+    # vocabulary token to verify that the real runtime generates/decodes tokens
+    # deterministically rather than relying on random untrained output.
+    printable = bpe_tokenizer.encode("A")
+    assert len(printable) == 1
     result = subprocess.run(
         [
             str(executable),
@@ -316,6 +322,10 @@ def test_llama_cpp_loads_and_generates_from_exported_gguf(tmp_path, bpe_tokenize
             "--special",
             "--temp",
             "0",
+            "--logit-bias",
+            f"{printable[0]}+100",
+            "-c",
+            "64",
             "-ngl",
             "0",
             "-n",
@@ -331,4 +341,4 @@ def test_llama_cpp_loads_and_generates_from_exported_gguf(tmp_path, bpe_tokenize
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip(), result.stderr
+    assert result.stdout.strip() == "AAAA", result.stderr
