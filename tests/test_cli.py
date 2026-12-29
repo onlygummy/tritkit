@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tritkit import __version__
 from tritkit.cli import commands, main
 from tritkit.cli.parser import build_parser
 from tritkit.errors import DataError
@@ -25,7 +26,7 @@ def test_pretrain_dispatch(monkeypatch, capsys):
     assert seen["dataset"].source == "org/data"
     assert seen["tokens"] == 2_000_000
     assert not seen["train"].resume
-    assert "out/model" in capsys.readouterr().out
+    assert str(Path("out") / "model") in capsys.readouterr().out
 
 
 def test_parser_generate_defaults_and_flags():
@@ -207,7 +208,7 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as caught:
         main(["--version"])
     assert caught.value.code == 0
-    assert "tritkit 0.0.1" in capsys.readouterr().out
+    assert f"tritkit {__version__}" in capsys.readouterr().out
 
 
 def test_module_entrypoint_prints_version():
@@ -222,4 +223,4 @@ def test_module_entrypoint_prints_version():
         timeout=60,
     )
     assert result.returncode == 0
-    assert "tritkit 0.0.1" in result.stdout
+    assert f"tritkit {__version__}" in result.stdout
