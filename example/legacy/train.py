@@ -2,8 +2,8 @@
 
 Run from the repository root after `uv sync`:
 
-    uv run python example/download_data.py
-    uv run python example/train.py
+    uv run python example/legacy/download_data.py
+    uv run python example/legacy/train.py
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import tritkit
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 OUTPUT_DIR = ROOT / "runs"
 MAX_STEPS = 500

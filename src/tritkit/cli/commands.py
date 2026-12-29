@@ -4,29 +4,19 @@ from __future__ import annotations
 
 import argparse
 
-from ..config import Config, TrainConfig
-from ..data.detect import detect
+from ..config import TrainConfig
+from ..data.corpus import DatasetConfig
 from ..generate import Generator, generate
-from ..run import run
+from ..pretrain import pretrain
 from .interactive import ask_loop
 
 
-def detect_command(args: argparse.Namespace) -> int:
-    detection = detect(args.path)
-    print(detection.describe())
-    return 0
-
-
-def train_command(args: argparse.Namespace) -> int:
-    config = None
-    if args.resume is not None:
-        config = Config(train=TrainConfig(resume=args.resume))
-    result = run(
-        args.data,
-        config=config,
+def pretrain_command(args: argparse.Namespace) -> int:
+    result = pretrain(
+        DatasetConfig(args.dataset, text_field=args.text_field),
+        tokens=args.tokens,
         output=args.output,
-        max_steps=args.max_steps,
-        seed=args.seed,
+        train=TrainConfig(seed=args.seed, resume=args.resume),
     )
     print(f"checkpoint: {result.checkpoint}")
     return 0

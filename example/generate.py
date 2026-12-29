@@ -1,4 +1,4 @@
-"""Generate answers from the checkpoint trained by `example/train.py`.
+"""Continue text from the checkpoint trained by `example/pretrain.py`.
 
 Run from the repository root to ask questions in a loop:
 
@@ -19,7 +19,7 @@ import tritkit
 from tritkit.cli.interactive import ask_loop
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKPOINT = ROOT / "runs" / "checkpoint.safetensors"
+CHECKPOINT = ROOT / "runs" / "thai" / "checkpoint.safetensors"
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -6,15 +6,14 @@ import argparse
 from pathlib import Path
 
 from .. import __version__
-from .commands import detect_command, generate_command, train_command
+from .commands import generate_command, pretrain_command
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tritkit",
         description=(
-            "Train and run small ternary language models on CPU from JSONL "
-            "or Parquet records."
+            "Pretrain ternary models from Hugging Face, JSONL or Parquet records."
         ),
     )
     parser.add_argument(
@@ -22,41 +21,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    detect_parser = subparsers.add_parser(
-        "detect",
-        help="report the training modes a corpus supports",
-    )
-    detect_parser.add_argument(
-        "path", nargs="?", default=None,
-        help="JSONL or Parquet file or directory (default: ./data)",
-    )
-    detect_parser.set_defaults(handler=detect_command)
-
-    train_parser = subparsers.add_parser(
-        "train",
-        help="train or resume a model from your records",
-    )
-    train_parser.add_argument(
-        "data", nargs="?", default=None,
-        help="JSONL or Parquet file or directory (default: ./data)",
-    )
-    train_parser.add_argument(
-        "--output", type=Path, default=None,
-        help="output directory (default: runs)",
-    )
-    train_parser.add_argument(
-        "--max-steps", type=int, default=None,
-        help="training steps (default: 10000)",
-    )
-    train_parser.add_argument(
-        "--seed", type=int, default=None,
-        help="random seed",
-    )
-    train_parser.add_argument(
-        "--resume", action=argparse.BooleanOptionalAction, default=None,
-        help="continue a matching saved run (use --no-resume to start over)",
-    )
-    train_parser.set_defaults(handler=train_command)
+    train = subparsers.add_parser("pretrain", help="pretrain on raw text")
+    train.add_argument("--dataset", required=True, help="Hub dataset ID or local path")
+    train.add_argument("--tokens", default=100_000, type=token_count)
+    train.add_argument("--text-field")
+    train.add_argument("--output", type=Path, default=Path("runs"))
+    train.add_argument("--seed", type=int, default=42)
+    train.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
+    train.set_defaults(handler=pretrain_command)
 
     generate_parser = subparsers.add_parser(
         "generate",
@@ -64,7 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     generate_parser.add_argument("checkpoint", type=Path)
     generate_parser.add_argument(
-        "prompt", nargs="?", default=None,
+        "prompt",
+        nargs="?",
+        default=None,
         help="single prompt; omit to ask questions at a prompt",
     )
     generate_parser.add_argument("--max-new-tokens", type=int, default=64)
@@ -75,3 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     generate_parser.set_defaults(handler=generate_command)
 
     return parser
+
+
+def token_count(value):
+    scale = {"K": 1000, "M": 1000000, "B": 1000000000}.get(value[-1:].upper(), 1)
+    count = int(value[:-1] if scale > 1 else value) * scale
+    if count <= 0:
+        raise argparse.ArgumentTypeError("tokens must be positive")
+    return count

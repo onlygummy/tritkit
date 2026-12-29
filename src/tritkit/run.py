@@ -45,6 +45,8 @@ class RunResult:
     train_tokens: int
     val_tokens: int
     elapsed: float
+    test_tokens: int = 0
+    cache_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +202,12 @@ def run(
     corpus_sha = hashlib.sha256(
         "|".join(example.id for example in examples).encode("utf-8")
     ).hexdigest()
+    return _fit(cfg, cpu, paths, prepared, chosen, corpus_sha, train_records, val_records)
+
+
+def _fit(cfg, cpu, paths, prepared, chosen, corpus_sha, train_records, val_records,
+         *, sharded=False):
+    output_dir = cfg.output
     fingerprint_value = fingerprint(
         chosen, cfg, corpus_sha, prepared.tokenizer
     )
@@ -217,15 +225,21 @@ def run(
     from .training import loop
 
     model_cfg = replace(cfg.model, vocab_size=prepared.tokenizer.vocab_size)
+    def tokens(path, count):
+        if not sharded:
+            return batching.load_tokens(path)
+        from .data.corpus import shard_paths
+        return batching.TokenShards(shard_paths(path.parent, path.stem, count))
+
     outcome = loop.fit(
         model_cfg=model_cfg,
         cfg=cfg.train,
         plan=plan,
         tokenizer=prepared.tokenizer,
-        train_data=batching.load_tokens(paths.train_bin),
-        val_data=batching.load_tokens(paths.val_bin),
-        train_mask=batching.load_mask(paths.train_mask),
-        val_mask=batching.load_mask(paths.val_mask),
+        train_data=tokens(paths.train_bin, prepared.train_tokens),
+        val_data=tokens(paths.val_bin, prepared.val_tokens),
+        train_mask=batching.load_mask(paths.train_mask) if chosen != "pretraining" else None,
+        val_mask=batching.load_mask(paths.val_mask) if chosen != "pretraining" else None,
         checkpoint_path=paths.checkpoint,
         best_path=paths.best,
         resume_path=paths.resume,

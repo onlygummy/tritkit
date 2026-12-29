@@ -15,6 +15,7 @@ entries in both tokenizers, so a chat stream is built the same way.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -100,7 +101,7 @@ class BPETokenizer:
         self._inner = inner
 
     @classmethod
-    def train(cls, text: str, vocab_size: int = 4096) -> BPETokenizer:
+    def train(cls, text: str | Iterable[str], vocab_size: int = 4096) -> BPETokenizer:
         from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
         inner = Tokenizer(models.BPE())
@@ -110,8 +111,9 @@ class BPETokenizer:
             vocab_size=vocab_size,
             special_tokens=list(SPECIALS),
             show_progress=False,
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet() if not isinstance(text,str) else [],
         )
-        inner.train_from_iterator([text], trainer)
+        inner.train_from_iterator([text] if isinstance(text,str) else text, trainer)
         return cls(inner)
 
     @property

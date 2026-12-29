@@ -1,4 +1,4 @@
-"""Download the Alpaca Parquet file used by `example/train.py`.
+"""Download the Alpaca Parquet file used by `example/legacy/train.py`.
 
 The dataset is CC BY-NC 4.0 and intended for research/non-commercial use:
 https://huggingface.co/datasets/tatsu-lab/alpaca
@@ -14,7 +14,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 URL = (
     "https://huggingface.co/datasets/tatsu-lab/alpaca/resolve/main/data/"

@@ -9,7 +9,8 @@ detection and extraction; unmapped columns keep their canonical names.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields as dataclass_fields
+from dataclasses import dataclass
+from dataclasses import fields as dataclass_fields
 
 from ..errors import ConfigError
 
