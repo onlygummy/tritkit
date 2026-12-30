@@ -1,6 +1,6 @@
 [project]
 name = "tritkit"
-version = "0.0.4"
+version = "0.0.5"
 description = "Pretrain ternary language models on CPU or CUDA from streamed documents"
 readme = "README.md"
 license = "Apache-2.0"
