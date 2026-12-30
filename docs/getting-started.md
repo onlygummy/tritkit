@@ -64,8 +64,10 @@ documents. [Data preparation](data.md) explains the splits and token budget.
 
 No local installation is required for the
 [development Colab notebook](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining-dev.ipynb).
-Select a suitable runtime, then follow the notebook cells. Drive-mounted output
-and cache directories are useful for persisting runs. Colab GPU availability
+The development notebook defaults to WangchanLION-Curated with a 20-million-token
+corpus preparation target and a 20-million-token training budget. Select a GPU
+runtime, then follow the notebook cells. The local smoke test above is much shorter.
+Drive-mounted output and cache directories are useful for persisting runs. Colab GPU availability
 varies; physical CUDA performance has not been established by the CPU smoke tests.
 
 Next: [Training and model planning](training.md).
