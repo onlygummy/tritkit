@@ -7,8 +7,11 @@ or optimize using the test partition.
 ## How the default policy works
 
 1. Audit corpus filtering and fitted tokenizer statistics.
-2. Enable adaptive evaluation only when at least 100 updates are scheduled
-   and 32 complete fixed validation windows are evaluated.
+2. For sufficiently long runs with enough evaluation capacity, prepare
+   validation and test splits toward the configured minimum number of fixed
+   windows, subject to a bounded soft scanning limit. Enable adaptive
+   evaluation only when at least 100 updates are scheduled and 32 complete
+   fixed validation windows are actually evaluated under the default policy.
 3. Adapt the evaluation interval within the configured cap. After the minimum
    training step, three eligible evaluations without a meaningful gain
    (loss improvement greater than 0.005) multiply the learning-rate schedule
@@ -45,7 +48,8 @@ within comparable evaluations but do not establish instruction following or
 factual correctness. Add task-specific held-out tests for your target language
 or domain.
 
-`quality_report.json` includes corpus counts and tokenizer density,
+`quality_report.json` includes the automatic or explicit preparation target,
+held-out preparation outcome, corpus counts and tokenizer density,
 planned/completed updates, validation and test loss/perplexity, decisions,
 stop reason, and diagnostic advice. Token-to-parameter ratios are heuristics,
 not a guarantee of good quality.

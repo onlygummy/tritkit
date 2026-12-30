@@ -80,7 +80,7 @@ def test_evaluate_is_stable_across_microbatches(monkeypatch):
     assert model.training
 
 
-@pytest.mark.parametrize("value", [0, -1, True, 1.5, "100"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "0", "1.5", "three"])
 def test_invalid_corpus_preparation_target(value):
     with pytest.raises(DataError, match="corpus_tokens"):
         DatasetConfig("org/data", corpus_tokens=value)
@@ -93,7 +93,7 @@ def test_training_sampling_is_configurable_and_validated():
         TrainConfig(sampling="unknown")
 
 
-def test_pretrain_corpus_target_is_separate_from_training_budget(tmp_path, monkeypatch):
+def test_auto_corpus_floor_and_explicit_override(tmp_path, monkeypatch):
     module = import_module("tritkit.pretrain")
     original = module.prepare
     targets = []

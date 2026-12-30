@@ -14,6 +14,7 @@ from typing import Literal
 
 import numpy as np
 
+from ..budgets import parse_budget
 from ..errors import DataError
 from .records import SUFFIXES, find_files
 from .tokenizer import END, BPETokenizer
@@ -59,8 +60,9 @@ class DatasetConfig:
         text_field: Custom text column; defaults to text or content.
         revision: Optional Hub revision pin for reproducibility.
         thai: Enable the optional Thai text heuristic.
-        corpus_tokens: Prepared train-token target, independent of the
-            processed training budget. None uses one million tokens.
+        corpus_tokens: Optional prepared train-token target (integer or
+            shorthand such as "20M"). None automatically targets at least
+            one million tokens and the requested training budget.
         quality_filter: Conservative corruption rejection or audit-only mode.
             Normalization and exact deduplication always apply.
     """
@@ -70,16 +72,17 @@ class DatasetConfig:
     text_field: str | None = None
     revision: str | None = None
     thai: bool = False
-    # Optional preparation target, independent of the training token budget.
-    # None uses the library's default.
-    corpus_tokens: int | None = None
+    # Explicit preparation target; None automatically sizes it to training.
+    corpus_tokens: int | str | None = None
     quality_filter: Literal["conservative", "audit"] = "conservative"
 
     def __post_init__(self) -> None:
-        if self.corpus_tokens is not None and (
-            type(self.corpus_tokens) is not int or self.corpus_tokens < 1
-        ):
-            raise DataError("corpus_tokens must be a positive integer")
+        if self.corpus_tokens is not None:
+            object.__setattr__(
+                self,
+                "corpus_tokens",
+                parse_budget(self.corpus_tokens, "corpus_tokens", DataError),
+            )
         if self.quality_filter not in ("conservative", "audit"):
             raise DataError("quality_filter must be 'conservative' or 'audit'")
 
@@ -175,8 +178,14 @@ def prefix_size(target):
     return min(50_000_000, max(1_000_000, target))
 
 
-def build(folder, docs, vocab, target, minimum):
+def build(folder, docs, vocab, target, minimum, *, holdout_target=None):
+    # Preserve the former hard minimum for a valid training/evaluation window.
+    # Larger held-out sets are a best-effort quality goal, not a reason to read
+    # an unbounded number of useful tokens from an imbalanced stream.
+    desired = max(minimum, holdout_target or minimum)
+    soft_limit = target + max(target, 2 * desired)
     exhausted = False
+    stop_reason = "source_exhausted"
     prefix = []
     size = 0
     for part, text in docs:
@@ -217,15 +226,21 @@ def build(folder, docs, vocab, target, minimum):
                 values = values[n:]
             records[part] += 1
             if counts["train"] >= target and min(counts.values()) >= minimum:
-                read_all = False
-                break
+                if min(counts["val"], counts["test"]) >= desired:
+                    read_all = False
+                    stop_reason = "targets_met"
+                    break
+                if sum(counts.values()) >= soft_limit:
+                    read_all = False
+                    stop_reason = "holdout_scan_limit"
+                    break
         else:
             exhausted = True
     if min(counts.values()) < minimum:
         raise DataError(
             f"Need at least {minimum} tokens per split, got {counts}. Supply more distinct documents."
         )
-    return {
+    info = {
         "exhausted": exhausted,
         "full_prefix": read_all,
         "tokens": counts,
@@ -246,9 +261,17 @@ def build(folder, docs, vocab, target, minimum):
         },
         "sha256": {f.name: digest(f) for f in folder.iterdir()},
     }
+    if holdout_target is not None:
+        info["holdout_preparation"] = {
+            "target_tokens_per_split": desired,
+            "soft_limit_total_tokens": soft_limit,
+            "target_met": min(counts["val"], counts["test"]) >= desired,
+            "stop_reason": stop_reason,
+        }
+    return info
 
 
-def prepare(cfg, root, vocab, target, block, seed):
+def prepare(cfg, root, vocab, target, block, seed, *, holdout_target=None):
     if type(target) is not int or target < 1:
         raise DataError("Corpus preparation target must be a positive integer")
     source = Path(cfg.source)
@@ -281,6 +304,13 @@ def prepare(cfg, root, vocab, target, block, seed):
         block=block,
         seed=seed,
     )
+    # Isolate changed preparation semantics, while keeping the old cache
+    # identity for small runs that use only the original hard minimum.
+    if holdout_target is not None:
+        spec["holdout_policy"] = {
+            "version": 1,
+            "target_tokens_per_split": holdout_target,
+        }
     key = hashlib.sha256(
         json.dumps(spec, sort_keys=True, default=str).encode()
     ).hexdigest()
@@ -291,9 +321,15 @@ def prepare(cfg, root, vocab, target, block, seed):
             if not previous.name.isdecimal() or int(previous.name) >= target:
                 continue
             prior = json.loads((previous / "manifest.json").read_text())
+            complete_holdout = prior.get("holdout_preparation", {}).get(
+                "target_met", True
+            )
             if prior["full_prefix"] or (
                 prefix_size(int(previous.name)) == prefix_size(target)
-                and (prior["exhausted"] or prior["tokens"]["train"] >= target)
+                and (
+                    prior["exhausted"]
+                    or (complete_holdout and prior["tokens"]["train"] >= target)
+                )
             ):
                 folder = previous
                 break
@@ -315,7 +351,14 @@ def prepare(cfg, root, vocab, target, block, seed):
             stage = Path(tmp)
             audit = dict.fromkeys(AUDIT_KEYS, 0)
             with closing(documents(rows, cfg, audit)) as docs:
-                info = build(stage, docs, vocab, target, block + 2)
+                info = build(
+                    stage,
+                    docs,
+                    vocab,
+                    target,
+                    block + 2,
+                    holdout_target=holdout_target,
+                )
             info["data_quality"] = {"filter": cfg.quality_filter, **audit}
             info["spec"] = spec
             info["corpus_target"] = target

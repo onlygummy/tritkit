@@ -267,7 +267,7 @@ def test_default_export_and_bounded_eval(tmp_path, monkeypatch, capsys):
     assert result.gguf_path.is_file()
 
 
-@pytest.mark.parametrize("tokens", [0, -1, True, 1.5, "100"])
+@pytest.mark.parametrize("tokens", [0, -1, True, 1.5, "0", "1.5", "three"])
 def test_invalid_training_token_budget(tokens):
     from tritkit import ConfigError
 

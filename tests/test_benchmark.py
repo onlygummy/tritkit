@@ -15,6 +15,9 @@ def test_benchmark_defaults_to_an_aligned_ternary_preset():
     assert config.model == tritkit.PRESETS["nano"]
     assert config.model.d_model % config.train.ternary_group == 0
     assert config.export == ()
+    assert args.corpus_tokens is None
+    shorthand = bench_train.parse_args(["--tokens", "20M", "--corpus-tokens", "5M"])
+    assert shorthand.tokens == 20_000_000 and shorthand.corpus_tokens == 5_000_000
 
     invalid = bench_train.parse_args(["--d-model", "128"])
     with pytest.raises(tritkit.ConfigError, match="divisible by 256"):

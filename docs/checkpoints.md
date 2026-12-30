@@ -17,8 +17,9 @@ Use stable output and cache paths. Resume requires matching data, model and
 training settings, including the adaptive policy, and the same device type
 for exact RNG restoration. Completed optimizer updates are counted from
 recoverable transactions. An interrupted partial update is not counted.
-Resume a pre-adaptive-quality run using its original revision, or use a
-new output directory with the current version. Set `TrainConfig(resume=False)`
+Resume a pre-adaptive-quality run, or a v0.0.5 run whose corpus identity
+changes under automatic preparation, using its original revision; otherwise
+use a new output directory. Set `TrainConfig(resume=False)`
 to start at step zero; prefer a different output directory for new experiments.
 
 If no output path is supplied, a fresh directory is created under `runs/`.

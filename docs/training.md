@@ -9,7 +9,7 @@ plan = estimate("tiny")
 print(plan.parameters, plan.training_base_bytes)
 print(estimate(parameters="10M").model)
 
-run = pretrain("./data", model="tiny", tokens=2_000_000)
+run = pretrain("./data", model="tiny", tokens="2M")
 ```
 
 Pass a preset, custom `ModelConfig`, or parameter budget (not both a model
@@ -49,12 +49,15 @@ run = pretrain(
         eval_interval=100,
         checkpoint_interval=200,
     ),
-    tokens=5_000_000,
+    tokens="5M",
 )
 ```
 
 - Effective batch size is invariant; microbatch size must divide it. Gradient
   accumulation and automatic memory pressure handling preserve the product.
+- Budget arguments accept integers or whole-count decimal shorthand such as
+  `"1.5M"` (development API). Auto corpus sizing is explained in
+  [Data and tokenization](data.md).
 - An update processes `effective_batch * block_size` tokens. The public
   `pretrain()` calculates `max_steps` from that and the token budget, replacing
   `TrainConfig.max_steps`. Warmup and evaluation volume may also be bounded
