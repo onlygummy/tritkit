@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -41,16 +42,15 @@ def test_colab_defaults(monkeypatch, filename, development):
     namespace = {}
     exec(compile(training, filename, "exec"), namespace)
 
-    # Development supports separately sizing the prepared corpus; the release
-    # notebook must remain compatible with the pinned v0.0.4 API.
+    dataset_config.assert_called_once_with(DATASET, corpus_tokens=20_000_000)
+    pretrain.assert_called_once_with(dataset_config.return_value, tokens=20_000_000)
     if development:
-        dataset_config.assert_called_once_with(DATASET, corpus_tokens=20_000_000)
-        pretrain.assert_called_once_with(dataset_config.return_value, tokens=20_000_000)
         assert "@main" in code[0]
     else:
-        dataset_config.assert_not_called()
-        pretrain.assert_called_once_with(DATASET, tokens=20_000_000)
-        assert re.fullmatch(r"%pip install -q tritkit==\d+\.\d+\.\d+", code[0])
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+            "project"
+        ]["version"]
+        assert code[0] == f"%pip install -q tritkit=={version}"
 
     # The remaining cells are executable Python, apart from the install magic.
     for source in code:
@@ -67,3 +67,17 @@ def test_readme_colab_link_is_release_only():
         r"v\d+\.\d+\.\d+/colab/pretraining\.ipynb",
         links[0],
     )
+
+
+def test_release_version_consistency():
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    package_source = (ROOT / "src/tritkit/__init__.py").read_text(encoding="utf-8")
+    assert f'__version__ = "{version}"' in package_source
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    package = next(p for p in lock["package"] if p["name"] == "tritkit")
+    assert package["version"] == version
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"pip install tritkit=={version}" in readme
+    assert f"/blob/v{version}/colab/pretraining.ipynb" in readme

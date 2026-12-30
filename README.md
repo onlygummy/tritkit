@@ -6,7 +6,7 @@ TQ1_0 GGUF in llama.cpp.
 
 [Python documentation](https://onlygummy.github.io/tritkit/) (development) · [API source](src/tritkit)
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb) (release)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.5/colab/pretraining.ipynb) (release)
 
 ## Features
 
@@ -37,7 +37,7 @@ TQ1_0 GGUF in llama.cpp.
 Install TritKit with Python 3.12 or newer.
 
 ```sh
-pip install tritkit==0.0.4
+pip install tritkit==0.0.5
 ```
 
 The latest release tag is pinned above. This README describes development on

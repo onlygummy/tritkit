@@ -9,7 +9,7 @@ checkpoint recovery, and validation-driven training decisions.
 
 !!! info "Development documentation"
     These pages track the `main` branch. The released package is currently
-    `0.0.4`; some APIs described here are unreleased. See
+    `0.0.5`; later changes on main may be unreleased. See
     [installation](getting-started.md) for both options.
 
 ## Start here

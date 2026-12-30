@@ -13,12 +13,12 @@ Python 3.12 or newer is required. Use a virtual environment.
 === "Released package"
 
     ```sh
-    python -m pip install tritkit==0.0.4
+    python -m pip install tritkit==0.0.5
     ```
 
-    The release predates some features in these development docs. For a
+    The documentation tracks main and may include changes after this release. For a
     release-matched example, use the
-    [v0.0.4 README](https://github.com/onlygummy/tritkit/tree/v0.0.4).
+    [v0.0.5 README](https://github.com/onlygummy/tritkit/tree/v0.0.5).
 
 TritKit automatically selects CPU or a suitable CUDA device; CPU uses FP32.
 CUDA support depends on the installed PyTorch build, driver, and available
