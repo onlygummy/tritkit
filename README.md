@@ -6,7 +6,7 @@ TQ1_0 GGUF in llama.cpp.
 
 [Python documentation](https://onlygummy.github.io/tritkit/) (development) · [API source](src/tritkit)
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb) (release) · [Development notebook](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining-dev.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/onlygummy/tritkit/blob/v0.0.4/colab/pretraining.ipynb) (release)
 
 ## Features
 
@@ -62,9 +62,10 @@ This example streams Thai text and trains the default `nano` model with a
 dataset terms before using it. The training log shows the chosen device,
 precision and batch plan.
 
-For a short test, open the Colab notebook or run `uv run python example/pretrain.py`
-from a checkout. Both use the small synthetic Thai file in `example/smoke-corpus.txt`.
+The Colab badge opens the latest released notebook, not the development branch.
 The notebook includes **Run Ask** and a separate **Download GGUF** cell.
+For a short local smoke test, run `uv run python example/pretrain.py` from a
+checkout. It uses the small synthetic Thai corpus in `example/smoke-corpus.txt`.
 
 ## Bring your own data
 
