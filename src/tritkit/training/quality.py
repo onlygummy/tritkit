@@ -200,12 +200,19 @@ def quality_report(
     test_loss: float,
     controller: dict | None,
     stop_reason: str,
+    corpus_preparation_target: int | None = None,
+    corpus_preparation_mode: str | None = None,
 ) -> dict:
     """Explain measured quality and limitations without inventing a scalar score."""
     counts = corpus["tokens"]
     data = corpus.get("data_quality", {})
     tokenizer = corpus.get("tokenizer_quality", {})
+    holdout = corpus.get("holdout_preparation")
     advices = []
+    if holdout and not holdout["target_met"]:
+        advices.append(
+            "The bounded preparation pass did not reach both held-out targets. Add more distinct documents or increase the corpus target before drawing strong quality conclusions."
+        )
     if data.get("quality_rejected", 0):
         advices.append(
             "Conservative corruption/repetition filtering removed flagged documents. Use audit mode to inspect without additional filtering."
@@ -224,7 +231,7 @@ def quality_report(
             )
         else:
             advices.append(
-                "The source was not exhausted; consider a larger DatasetConfig.corpus_tokens target before increasing repeated training tokens."
+                "The source was not exhausted; use a larger automatic corpus target or increase DatasetConfig.corpus_tokens if the training budget should stay fixed."
             )
 
     train_density = (
@@ -267,7 +274,14 @@ def quality_report(
         "schema_version": 1,
         "corpus_tokens": counts,
         "corpus_records": corpus["records"],
-        "corpus_preparation_target": corpus.get("corpus_target"),
+        "corpus_preparation_target": (
+            corpus.get("corpus_target")
+            if corpus_preparation_target is None
+            else corpus_preparation_target
+        ),
+        "corpus_preparation_mode": corpus_preparation_mode,
+        "cached_corpus_target": corpus.get("corpus_target"),
+        "holdout_preparation": holdout,
         "corpus_source_exhausted": corpus.get("exhausted"),
         "data_audit": data,
         "tokenizer": tokenizer,

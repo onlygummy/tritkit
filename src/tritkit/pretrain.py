@@ -7,6 +7,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import mkdtemp
 
+from .budgets import parse_budget
 from .config import Config, ModelConfig, TrainConfig
 from .data.corpus import DatasetConfig, digest, prepare, shard_paths
 from .data.tokenizer import BPETokenizer
@@ -90,7 +91,7 @@ class RunResult:
 def pretrain(
     dataset: str | Path | DatasetConfig,
     *,
-    tokens: int | None = None,
+    tokens: int | str | None = None,
     parameters: int | str | None = None,
     model: str | ModelConfig | None = None,
     train: TrainConfig | None = None,
@@ -102,9 +103,11 @@ def pretrain(
 
     Args:
         dataset: Local path, Hub dataset ID, or explicit dataset settings.
-        tokens: Processed train-token budget, rounded up to a whole update.
-            None uses the prepared train-corpus size; early stopping can
-            finish below the rounded budget.
+        tokens: Processed train-token budget (integer or shorthand such as
+            "20M"), rounded up to a whole update. None uses the prepared
+            train-corpus size; early stopping can finish below the rounded
+            budget. Unless explicitly overridden, the preparation target
+            is at least one million tokens and the requested budget.
         parameters: Parameter budget (e.g. "10M"), exclusive with model.
         model: Preset name or custom model shape; defaults to nano.
         train: Explicit training settings, or None for automatic planning.
@@ -121,8 +124,7 @@ def pretrain(
         OutOfMemoryError: Memory recovery cannot continue training.
     """
 
-    if tokens is not None and (type(tokens) is not int or tokens < 1):
-        raise ConfigError("tokens must be a positive integer")
+    requested_tokens = None if tokens is None else parse_budget(tokens, "tokens")
     auto_train = train is None
     model, train = training_plan(model, parameters, train)
     if not 259 <= model.vocab_size <= 65536:
@@ -147,11 +149,25 @@ def pretrain(
         )
     )
     source = dataset if isinstance(dataset, DatasetConfig) else DatasetConfig(dataset)
+    automatic_corpus = source.corpus_tokens is None
     corpus_target = (
-        DEFAULT_CORPUS_TOKENS if source.corpus_tokens is None else source.corpus_tokens
+        max(DEFAULT_CORPUS_TOKENS, requested_tokens or 0)
+        if source.corpus_tokens is None
+        else parse_budget(source.corpus_tokens, "corpus_tokens", DataError)
+    )
+    budget_hint = corpus_target if requested_tokens is None else requested_tokens
+    holdout_target = _holdout_target(train, model.block_size, budget_hint)
+    mode = "auto" if automatic_corpus else "explicit"
+    print(
+        f"corpus preparation: {mode} target {corpus_target:,} train tokens"
+        + (
+            f" | aim for {holdout_target:,} tokens per validation/test split"
+            if holdout_target is not None
+            else ""
+        )
     )
     try:
-        folder, info = prepare(
+        prepare_args = (
             source,
             Path(cache_dir),
             model.vocab_size,
@@ -159,11 +175,15 @@ def pretrain(
             model.block_size,
             train.seed,
         )
+        if holdout_target is None:
+            folder, info = prepare(*prepare_args)
+        else:
+            folder, info = prepare(*prepare_args, holdout_target=holdout_target)
     except (OSError, ValueError) as exc:
         raise DataError(f"Cannot prepare {source.source}: {exc}") from exc
     counts, records = info["tokens"], info["records"]
     update = train.effective_batch * model.block_size
-    training_tokens = counts["train"] if tokens is None else tokens
+    training_tokens = counts["train"] if requested_tokens is None else requested_tokens
     steps = (training_tokens + update - 1) // update
     cfg = replace(
         cfg,
@@ -265,6 +285,8 @@ def pretrain(
         test_loss=outcome.test_loss,
         controller=outcome.quality,
         stop_reason=outcome.stop_reason,
+        corpus_preparation_target=corpus_target,
+        corpus_preparation_mode=mode,
     )
     temporary_report = report_path.with_suffix(".json.tmp")
     try:
@@ -316,6 +338,25 @@ def training_plan(model, parameters, train):
             micro //= 2
         train = replace(train, batch_size=micro)
     return model, train
+
+
+def _holdout_target(train: TrainConfig, block_size: int, budget: int) -> int | None:
+    """Size independent held-out splits for runs with enough evaluation budget.
+
+    The budget is only a pre-preparation estimate when tokens=None. Do not
+    tune on test loss, consume a large holdout for smoke tests, or request
+    windows that the configured evaluation can never actually use.
+    """
+    steps = (budget + train.effective_batch * block_size - 1) // (
+        train.effective_batch * block_size
+    )
+    capacity = min(train.eval_batches, max(1, steps // 10)) * train.effective_batch
+    if steps < train.quality.min_steps or capacity < train.quality.min_eval_windows:
+        return None
+    # Use the same preparation for adaptive and fixed-policy comparisons.
+    windows = max(train.quality.min_eval_windows, min(32, capacity))
+    target = windows * block_size + 1
+    return target if target > block_size + 2 else None
 
 
 def _warn_small_holdout(

@@ -1,9 +1,9 @@
 """Plan a tied-embedding GPT without importing torch."""
 
-import re
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
+from .budgets import parse_budget
 from .config import ModelConfig, TrainConfig
 from .errors import ConfigError
 
@@ -65,10 +65,7 @@ def _count(m):
 
 
 def _budget(value):
-    match = re.fullmatch(r"([0-9]+)([KMB]?)", str(value).strip().upper())
-    if not match or len(match[1]) > 18:
-        raise ConfigError("Expected a parameter budget such as 10M")
-    limit = int(match[1]) * {"": 1, "K": 1000, "M": 10**6, "B": 10**9}[match[2]]
+    limit = parse_budget(value, "parameters")
     choices = []
     for m in PRESETS.values():
         d = m.d_model

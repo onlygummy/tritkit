@@ -42,11 +42,15 @@ def test_colab_defaults(monkeypatch, filename, development):
     namespace = {}
     exec(compile(training, filename, "exec"), namespace)
 
-    dataset_config.assert_called_once_with(DATASET, corpus_tokens=20_000_000)
-    pretrain.assert_called_once_with(dataset_config.return_value, tokens=20_000_000)
     if development:
+        dataset_config.assert_not_called()
+        pretrain.assert_called_once_with(DATASET, tokens="20M")
         assert "@main" in code[0]
     else:
+        # The published 0.0.5 notebook still installs the matching release
+        # and therefore keeps its explicit integer-valued corpus target.
+        dataset_config.assert_called_once_with(DATASET, corpus_tokens=20_000_000)
+        pretrain.assert_called_once_with(dataset_config.return_value, tokens=20_000_000)
         version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
             "project"
         ]["version"]

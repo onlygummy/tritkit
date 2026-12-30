@@ -18,9 +18,9 @@ source = DatasetConfig(
     split="train",
     text_field="body",
     # revision="a-commit-sha",  # Pin the dataset revision for repeatability.
-    corpus_tokens=5_000_000,
+    corpus_tokens="5M",
 )
-run = pretrain(source, tokens=1_000_000)
+run = pretrain(source, tokens="1M")
 ```
 
 Check dataset licenses and privacy before training. The Hub split is the source
@@ -41,14 +41,47 @@ are saved in the cache (default `.cache/tritkit/`), keyed by source and
 preparation settings. Incomplete training windows are skipped by the
 default epoch sampler.
 
-## Two independent budgets
+## Automatic corpus sizing and token budgets
 
-- `DatasetConfig(corpus_tokens=...)` controls the *preparation target* for
-  train tokens (default 1 million). Preparation may end below the target if
-  the source is exhausted or read further to fill held-out data.
-- `pretrain(tokens=...)` controls *processed training tokens*, rounded to
-  a full update; omitted means use the prepared train size. The same corpus
-  can be visited over multiple epochs.
+```python
+from tritkit import pretrain
+
+run = pretrain("aisingapore/WangchanLION-Curated", tokens="20M")
+```
+
+- `tokens` is the processed training budget. It rounds up to whole optimizer
+  updates; omitted means train on the prepared train-corpus size.
+- `corpus_tokens` is an optional target for the prepared training corpus.
+  If omitted, TritKit targets the larger of one million and the requested
+  training budget. For example, `tokens="20M"` automatically targets a
+  20-million-token corpus. With neither argument, the target is one million.
+- To intentionally reuse a smaller corpus over multiple passes, set
+  `DatasetConfig(..., corpus_tokens="5M")` with `tokens="20M"`. The explicit
+  target overrides automatic sizing; it does not change the training budget.
+- Integers and equivalent shorthand use the same normalized values and cache
+  identity. K/M/B are decimal multipliers; fractional shorthand is valid
+  only if the result is a positive whole count (for example, `"1.5M"`).
+
+!!! info "Development API"
+    The released v0.0.5 package accepts integer token counts and uses a
+    fixed preparation default. Install `main` to use auto sizing and shorthand.
+
+Preparation can end below its target on source exhaustion, or exceed it
+to collect held-out data. Larger corpus targets increase disk, bandwidth
+and preparation time. For runs with enough planned updates and evaluation
+capacity, the builder aims for sufficient fixed validation/test windows.
+It stops extra scanning at a soft token limit once the minimum viable
+splits and train target exist; a single document can overshoot this limit.
+An imbalanced or exhausted source may still miss the desired held-out size.
+Adaptive decisions remain disabled when validation evidence is insufficient.
+The quality report includes preparation targets, mode, cache target and
+held-out preparation outcome.
+
+To compare training budgets, keep the actual corpus, tokenizer and held-out
+windows fixed; use explicit settings and check the report because a short
+run and a long run may request different held-out preparation targets.
+Old interrupted runs should use their original revision if the new policy
+would change the corpus identity.
 
 ## Filtering
 

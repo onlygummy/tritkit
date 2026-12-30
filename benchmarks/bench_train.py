@@ -25,7 +25,8 @@ from pathlib import Path
 import psutil
 
 import tritkit
-from tritkit import Config, QualityConfig, TrainConfig
+from tritkit import Config, DatasetConfig, QualityConfig, TrainConfig
+from tritkit.budgets import parse_budget
 
 SAMPLE_SECONDS = 0.05
 
@@ -69,7 +70,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         description="Measure tritkit training time, process RAM and GPU memory."
     )
     parser.add_argument("--data", type=Path, default=Path("example/smoke-corpus.txt"))
-    parser.add_argument("--tokens", type=int, default=32_000)
+    parser.add_argument(
+        "--tokens", type=lambda value: parse_budget(value, "tokens"), default=32_000
+    )
+    parser.add_argument(
+        "--corpus-tokens",
+        type=lambda value: parse_budget(value, "corpus_tokens"),
+        help="Explicit prepared corpus target; omit for automatic sizing.",
+    )
     parser.add_argument("--preset", choices=tuple(tritkit.PRESETS), default="nano")
     parser.add_argument("--effective-batch", type=int, default=32)
     parser.add_argument("--batch-size", type=int)
@@ -196,6 +204,7 @@ def result_payload(
         "rss_min_mib": round(sampler.min_mib, 1),
         "rss_max_mib": round(sampler.max_mib, 1),
         "requested_training_tokens": args.tokens,
+        "requested_corpus_tokens": args.corpus_tokens,
         "adaptive_quality": args.adaptive_quality,
         "preset": args.preset,
         "model": asdict(config.model),
@@ -254,7 +263,7 @@ def main() -> int:
     error = None
     try:
         result = tritkit.pretrain(
-            args.data,
+            DatasetConfig(args.data, corpus_tokens=args.corpus_tokens),
             tokens=args.tokens,
             model=config.model,
             train=config.train,

@@ -42,12 +42,12 @@ model artifact, not a useful general-purpose model.
 ## Train your own corpus
 
 ```python
-from tritkit import DatasetConfig, pretrain
+from tritkit import pretrain
 
 run = pretrain(
-    DatasetConfig("./data", corpus_tokens=1_000_000),
+    "./data",
     model="nano",
-    tokens=1_000_000,
+    tokens="1M",
     output="./runs/first-model",
 )
 
@@ -64,8 +64,8 @@ documents. [Data preparation](data.md) explains the splits and token budget.
 
 No local installation is required for the
 [development Colab notebook](https://colab.research.google.com/github/onlygummy/tritkit/blob/main/colab/pretraining-dev.ipynb).
-The development notebook defaults to WangchanLION-Curated with a 20-million-token
-corpus preparation target and a 20-million-token training budget. Select a GPU
+The development notebook defaults to WangchanLION-Curated with `tokens="20M"`;
+automatic preparation targets 20 million train tokens as well. Select a GPU
 runtime, then follow the notebook cells. The local smoke test above is much shorter.
 Drive-mounted output and cache directories are useful for persisting runs. Colab GPU availability
 varies; physical CUDA performance has not been established by the CPU smoke tests.

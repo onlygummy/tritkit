@@ -19,7 +19,8 @@ uv run python benchmarks/bench_train.py --preset micro --data ./data --tokens 81
 | Flag | Default | Sets |
 | --- | --- | --- |
 | `--data` | `example/smoke-corpus.txt` | Local input file or directory |
-| `--tokens` | `32000` | Training token budget |
+| `--tokens` | `32000` | Training token budget; integer or shorthand |
+| `--corpus-tokens` | Auto | Optional prepared train corpus target; set explicitly for controlled budget comparisons |
 | `--preset` | `nano` | Real aligned model preset |
 | `--effective-batch` | `32` | Effective batch size |
 | `--batch-size` | Effective batch | Requested microbatch |

@@ -94,10 +94,12 @@ run = pretrain(
 ## Control training
 
 By default TritKit uses the prepared train corpus token count as the training
-budget. To run a shorter or longer experiment on the same corpus, pass `tokens`.
+budget. On development `main`, count arguments also accept shorthand such as
+`"500K"`, `"1.5M"`, `"20M"`, and `"1B"` (decimal multipliers). Integer
+arguments continue to work. The released v0.0.5 API uses integer token counts.
 
 ```python
-run = pretrain("aisingapore/WangchanLION-Curated", tokens=10_000_000)
+run = pretrain("aisingapore/WangchanLION-Curated", tokens="20M")
 ```
 
 The budget rounds up to a whole optimizer update. With eligible adaptive
@@ -111,19 +113,42 @@ loss comparisons independent of the current microbatch. The final summary
 reports corpus tokens, completed optimizer updates and tokens processed
 during training. In Python, read `run.train_tokens` and `run.processed_tokens`.
 
-Corpus preparation independently targets 1,000,000 train tokens by default.
-It normalizes and deduplicates documents, assigns train, validation and test
-splits, and fits the tokenizer on training text. Preparation may stop below
-the target when the source runs out or read further to fill the held-out
-splits. Changing `tokens` leaves the preparation target unchanged. For a
-larger dataset, pass an explicit corpus preparation target:
+**Automatic corpus preparation (development):** without an explicit
+`DatasetConfig.corpus_tokens`, TritKit targets the larger of 1,000,000
+and the requested training token budget. With `tokens="20M"`, it aims to
+prepare 20 million train tokens rather than repeatedly training on a small
+default corpus. When `tokens` is omitted, the default target remains one
+million and the processed budget is derived from the prepared train size.
+Sources may be exhausted before reaching the target. More data can require
+more preparation time, network bandwidth and disk space.
+
+For repeated passes over a smaller corpus or for controlled comparisons,
+set a separate explicit target:
 
 ```python
-run = pretrain(DatasetConfig("org/my-dataset", corpus_tokens=10_000_000))
+from tritkit import DatasetConfig, pretrain
+
+run = pretrain(
+    DatasetConfig("org/my-dataset", corpus_tokens="5M"),
+    tokens="20M",
+)
 ```
 
-Pin the Hugging Face revision to prepare the same data across runs. Prepared
-token shards are cached under `.cache/tritkit/` by default.
+The corpus normalizes and deduplicates documents, assigns independent train,
+validation and test splits, and fits the tokenizer only on training text.
+For runs with enough scheduled updates and evaluation capacity, preparation
+also aims for the configured minimum adaptive-validation windows (at least
+32 when capacity permits) in **each** held-out split. It may scan beyond the
+train target, with a bounded soft token limit; small or imbalanced sources
+may still fall short. Reported counts, rather than nominal targets, determine
+whether Adaptive Quality is eligible. Test loss is never used for tuning.
+
+Pin the Hugging Face revision and use the same corpus target, held-out
+preparation settings and tokenizer to compare runs. Prepared token shards
+are cached under `.cache/tritkit/` by default. The report records the
+requested target, auto/explicit mode, the cached target and any held-out
+shortfall. Resume unfinished v0.0.5 runs with their original revision if the
+new preparation policy changes their corpus identity.
 
 Use `estimate()` to compare models before training.
 
